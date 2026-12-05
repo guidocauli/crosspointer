@@ -46,6 +46,7 @@ type Client struct {
 	lastEdge time.Time
 	pressed  map[input.Button]bool
 	keysDown map[uint16]bool // keys the source left pressed
+	keyErr   bool            // an injection error was already logged for this visit
 
 	startOnce sync.Once
 	startErr  error
@@ -154,7 +155,7 @@ func (c *Client) handle(t proto.Type, b []byte) error {
 			c.o.Logf.F("warp: %v", err)
 		}
 		c.mu.Lock()
-		c.active, c.armed, c.moves = true, false, nil
+		c.active, c.armed, c.moves, c.keyErr = true, false, nil, false
 		c.mu.Unlock()
 		c.state(true, true)
 	case proto.TLeave:
@@ -212,7 +213,13 @@ func (c *Client) handle(t proto.Type, b []byte) error {
 		}
 		c.mu.Unlock()
 		if err := kb.Key(code, down); err != nil && err != input.ErrUnsupported {
-			c.o.Logf.F("key %d: %v", code, err)
+			c.mu.Lock()
+			first := !c.keyErr
+			c.keyErr = true
+			c.mu.Unlock()
+			if first { // once per visit: a client that cannot type would flood the log
+				c.o.Logf.F("keyboard: cannot type here (%v): the mouse works, the keys are lost", err)
+			}
 		}
 	}
 	return nil

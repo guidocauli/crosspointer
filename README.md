@@ -1,4 +1,4 @@
-# CrossPointer 0.1.0-dev - Guido Cauli <guido.cauli@gmail.com>
+# CrossPointer 2026.12.1 - Guido Cauli <guido.cauli@gmail.com>
 
 Condivide un solo mouse tra più computer in rete, su sistemi operativi diversi,
 come se i loro schermi fossero un unico desktop esteso. Questa prima fase

@@ -45,7 +45,12 @@ func newEvdev(o Options) (Backend, error) {
 	} else if n := DetectNiri(); n != nil {
 		src = n
 	}
-	return NewEvdev(src, o.Monitors)
+	e, err := NewEvdev(src, o.Monitors)
+	if err != nil {
+		return nil, err
+	}
+	e.EnableKeyboard(o.Keyboard && o.Role == "client")
+	return e, nil
 }
 
 func portalRole(o Options) string {

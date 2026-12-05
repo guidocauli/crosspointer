@@ -21,7 +21,7 @@ import (
 // Name and Version of the program.
 const (
 	Name    = "CrossPointer"
-	Version = "0.1.0-dev"
+	Version = "2026.12.1"
 	Credits = "Guido Cauli <guido.cauli@gmail.com>"
 )
 

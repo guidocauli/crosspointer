@@ -43,9 +43,10 @@ type Evdev struct {
 	estY    float64
 	estInit bool
 
-	kbds  []*evdevKbd // physical keyboards, open only while the keyboard is captured
-	kgrab bool
-	kbd   *uinputDev // virtual keyboard used by Key (created on first use)
+	kbds     []*evdevKbd // physical keyboards, open only while the keyboard is captured
+	kgrab    bool
+	kbd      *uinputDev // virtual keyboard used by Key
+	wantKeys bool       // create it at Start, so the desktop has met it before the first key
 
 	rel *uinputDev // relative pointer used by Move/Press/Wheel
 	abs *uinputDev // absolute pointer used by Warp when no PositionSource can warp
@@ -231,6 +232,13 @@ func (e *Evdev) Start() error {
 	var err error
 	if e.rel, err = newUinputRel(); err != nil {
 		return fmt.Errorf("evdev: %w (is /dev/uinput writable? see the udev rule in the docs)", err)
+	}
+	if e.wantKeys { // not fatal: Key tries again and reports the error when a key arrives
+		if k, err := newUinputKbd(); err == nil {
+			e.mu.Lock()
+			e.kbd = k
+			e.mu.Unlock()
+		}
 	}
 	return nil
 }

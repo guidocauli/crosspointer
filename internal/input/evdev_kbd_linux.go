@@ -139,6 +139,9 @@ func (e *Evdev) deliverKey(ev Event) {
 }
 
 // Key implements Keyboard through a virtual keyboard created on first use.
+// EnableKeyboard makes Start create the virtual keyboard at once (a client that accepts keys).
+func (e *Evdev) EnableKeyboard(on bool) { e.wantKeys = on }
+
 func (e *Evdev) Key(code uint16, down bool) error {
 	if code == 0 || code >= 249 {
 		return ErrUnsupported
