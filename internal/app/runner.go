@@ -50,6 +50,7 @@ func Run(ctx context.Context, cfg *Config, cb Callbacks, started func(*Runtime))
 		return err
 	}
 	defer be.Close()
+	cb.Logf.F("%s, context dir %s", Banner(), cfg.Dir())
 	cb.Logf.F("input backend: %s", be.Name())
 
 	rt := &Runtime{Cfg: cfg}

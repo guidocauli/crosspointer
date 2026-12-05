@@ -244,6 +244,7 @@ func (s *Source) Run(ctx context.Context) error {
 	s.ensureSelfLocked()
 	s.relayoutLocked()
 	s.mu.Unlock()
+	s.o.Logf.F("keyboard: %s", s.keyStatus(nil))
 	go s.notifier(ctx)
 	go s.forward(ctx)
 	go s.keepalive(ctx)
@@ -783,6 +784,13 @@ func (s *Source) keyStatus(p *peer) string {
 		return "not shared (keyboard option off on the source)"
 	case !s.shares():
 		return "not shared (the input backend of the source cannot capture the keyboard)"
+	case p == nil:
+		if pr, ok := s.o.Backend.(input.KeyboardProber); ok {
+			if err := pr.ProbeKeyboard(); err != nil {
+				return "NOT shared: " + err.Error()
+			}
+		}
+		return "shared with the clients that accept it"
 	case !p.keys:
 		return "not accepted by " + p.name + " (keyboard option off there, or its backend cannot type)"
 	}

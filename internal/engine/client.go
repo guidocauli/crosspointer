@@ -75,7 +75,16 @@ func (c *Client) Run(ctx context.Context, nc net.Conn) error {
 		}
 	}
 	// the backend is started once: a Client reconnects many times
-	c.startOnce.Do(func() { c.startErr = c.o.Backend.Start() })
+	c.startOnce.Do(func() {
+		c.startErr = c.o.Backend.Start()
+		if c.startErr == nil && c.o.AcceptKeyboard {
+			if pr, ok := c.o.Backend.(input.KeyboardProber); ok {
+				if err := pr.ProbeKeyboard(); err != nil {
+					c.o.Logf.F("keyboard: cannot type here: %v", err)
+				}
+			}
+		}
+	})
 	if c.startErr != nil {
 		return c.startErr
 	}

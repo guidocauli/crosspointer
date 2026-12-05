@@ -75,6 +75,12 @@ type Backend interface {
 	Close() error
 }
 
+// KeyboardProber is implemented by backends that can tell at start whether
+// keyboard sharing will work (for instance a compositor without that feature).
+type KeyboardProber interface {
+	ProbeKeyboard() error
+}
+
 // Keyboard is implemented by backends that can share the keyboard. Keys are
 // always physical keys named by their Linux evdev code, so the computer that
 // receives them applies its own layout; the backends translate to and from

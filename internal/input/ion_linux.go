@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -385,4 +386,14 @@ func fromEvdevButton(c int) (Button, bool) {
 		return Forward, true
 	}
 	return 0, false
+}
+
+// ProbeKeyboard implements KeyboardProber: a Core:WM built without the keyboard
+// part of the patch answers "unknown command" to share-keys.
+func (i *ION) ProbeKeyboard() error {
+	err := i.call(map[string]any{"cmd": "share-keys", "on": false}, nil)
+	if err != nil && strings.Contains(err.Error(), "unknown command") {
+		return fmt.Errorf("this Core:WM cannot share the keyboard: rebuild it with the current ion-condivisione-mouse.patch (share-keys / share-key)")
+	}
+	return err
 }
