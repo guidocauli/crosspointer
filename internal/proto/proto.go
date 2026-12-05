@@ -34,6 +34,7 @@ const (
 	TEdge   Type = 8  // int32 x, y, dir: owner node's cursor pushed against an edge
 	TPing   Type = 9  // keepalive
 	TBye    Type = 10 // orderly shutdown
+	TKey    Type = 11 // uint16 key code (Linux evdev, big-endian), uint8 down: keyboard event
 )
 
 // Hello is exchanged right after the TLS handshake.
@@ -42,6 +43,26 @@ type Hello struct {
 	NodeID   string         `json:"node_id"`
 	Name     string         `json:"name"`
 	Monitors []geom.Monitor `json:"monitors,omitempty"`
+	// Keyboard: from a client, "I accept keystrokes from the source"; from the
+	// source, "I share my keyboard".
+	Keyboard bool `json:"keyboard,omitempty"`
+}
+
+// Key encodes a TKey payload.
+func Key(code uint16, down bool) []byte {
+	d := byte(0)
+	if down {
+		d = 1
+	}
+	return []byte{byte(code >> 8), byte(code), d}
+}
+
+// ParseKey decodes a TKey payload.
+func ParseKey(b []byte) (code uint16, down bool, err error) {
+	if len(b) != 3 {
+		return 0, false, fmt.Errorf("proto: key frame is %d bytes, want 3", len(b))
+	}
+	return uint16(b[0])<<8 | uint16(b[1]), b[2] == 1, nil
 }
 
 // Conn is a framed, concurrency-safe writer plus a reader.

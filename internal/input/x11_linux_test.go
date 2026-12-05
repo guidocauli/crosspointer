@@ -3,6 +3,7 @@
 package input
 
 import (
+	"github.com/jezek/xgb/xproto"
 	"os"
 	"os/exec"
 	"syscall"
@@ -108,4 +109,110 @@ func TestX11GrabCapturesInjectedInput(t *testing.T) {
 	if err := cap.SetGrab(false); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func nextKey(t *testing.T, ch <-chan Event, d time.Duration) (Event, bool) {
+	t.Helper()
+	deadline := time.After(d)
+	for {
+		select {
+		case e := <-ch:
+			if e.Kind == KeyEvent {
+				return e, true
+			}
+		case <-deadline:
+			return Event{}, false
+		}
+	}
+}
+
+func TestX11KeyboardGrabAndInject(t *testing.T) {
+	startXvfb(t)
+	cap, err := NewX11()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cap.Close()
+	inj, err := NewX11() // plays the physical keyboard
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer inj.Close()
+	cap.Start()
+
+	// not captured: nothing arrives
+	inj.Key(30, true)
+	inj.Key(30, false)
+	if e, ok := nextKey(t, cap.Events(), 200*time.Millisecond); ok {
+		t.Fatalf("key delivered without a grab: %+v", e)
+	}
+
+	if err := cap.SetKeyboardGrab(true); err != nil {
+		t.Fatal(err)
+	}
+	inj.Key(30, true) // a
+	if e, ok := nextKey(t, cap.Events(), time.Second); !ok || e.Key != 30 || !e.Down {
+		t.Fatalf("press: %+v ok=%v", e, ok)
+	}
+	// held for longer than the auto-repeat delay: still a single press
+	time.Sleep(1500 * time.Millisecond)
+	inj.Key(30, false)
+	e, ok := nextKey(t, cap.Events(), time.Second)
+	if !ok || e.Key != 30 || e.Down {
+		t.Fatalf("release (auto-repeat must not leak): %+v ok=%v", e, ok)
+	}
+	if e, ok := nextKey(t, cap.Events(), 150*time.Millisecond); ok {
+		t.Fatalf("spurious event after the release: %+v", e)
+	}
+
+	// releasing the grab gives the keyboard back
+	if err := cap.SetKeyboardGrab(false); err != nil {
+		t.Fatal(err)
+	}
+	inj.Key(31, true)
+	inj.Key(31, false)
+	if e, ok := nextKey(t, cap.Events(), 200*time.Millisecond); ok {
+		t.Fatalf("key delivered after the release: %+v", e)
+	}
+}
+
+func TestX11KeyInjection(t *testing.T) {
+	startXvfb(t)
+	b, err := NewX11()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	down := func(code uint16) bool {
+		r, err := xprotoKeymap(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		k := code + 8
+		return r[k/8]&(1<<(k%8)) != 0
+	}
+	if err := b.Key(30, true); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(30 * time.Millisecond)
+	if !down(30) {
+		t.Fatal("key not down after injection")
+	}
+	b.Key(30, false)
+	time.Sleep(30 * time.Millisecond)
+	if down(30) {
+		t.Fatal("key still down after the release")
+	}
+	if err := b.Key(0, true); err == nil {
+		t.Fatal("code 0 must be refused")
+	}
+}
+
+// xprotoKeymap returns the 32-byte bitmap of the keys currently down (tests).
+func xprotoKeymap(b *X11) ([]byte, error) {
+	r, err := xproto.QueryKeymap(b.x).Reply()
+	if err != nil {
+		return nil, err
+	}
+	return r.Keys, nil
 }

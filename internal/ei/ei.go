@@ -33,6 +33,7 @@ const (
 	Button         // Button code, Down
 	Scroll         // smooth scroll X,Y
 	ScrollDiscrete // wheel notches in 1/120 units, DX,DY as ints in X,Y
+	Key            // keyboard key: Button = Linux evdev code, Down
 )
 
 // Event is one input event received from the compositor.
@@ -54,10 +55,11 @@ const (
 	ifPointerAbs = "ei_pointer_absolute"
 	ifScroll     = "ei_scroll"
 	ifButton     = "ei_button"
+	ifKeyboard   = "ei_keyboard"
 )
 
 // the interfaces announced in the handshake (all at version 1)
-var announce = []string{ifConnection, ifCallback, ifPingpong, ifSeat, ifDevice, ifPointer, ifPointerAbs, ifScroll, ifButton}
+var announce = []string{ifConnection, ifCallback, ifPingpong, ifSeat, ifDevice, ifPointer, ifPointerAbs, ifScroll, ifButton, ifKeyboard}
 
 // Event signatures (EIS -> client), by interface and opcode.
 var evSig = map[string]map[uint32]string{
@@ -70,6 +72,9 @@ var evSig = map[string]map[uint32]string{
 	ifPointerAbs:   {0: "u", 1: "ff"},
 	ifScroll:       {0: "u", 1: "ff", 2: "ii", 3: "uuu"},
 	ifButton:       {0: "u", 1: "uu"},
+	// keymap carries a file descriptor out of band, so it has no body arguments
+	// beyond type and size; we use the evdev codes and ignore the map
+	ifKeyboard: {0: "u", 1: "uu", 2: "uu", 3: "uuuuu"},
 }
 
 type device struct {
@@ -267,6 +272,10 @@ func (c *Client) handle(m *msg) {
 		if m.opcode == 1 {
 			c.emit(Event{Kind: Button, Button: m.args[0].(uint32), Down: m.args[1].(uint32) == 1})
 		}
+	case ifKeyboard:
+		if m.opcode == 2 {
+			c.emit(Event{Kind: Key, Button: m.args[0].(uint32), Down: m.args[1].(uint32) == 1})
+		}
 	case ifScroll:
 		switch m.opcode {
 		case 1:
@@ -293,7 +302,7 @@ func (c *Client) handleSeat(m *msg) {
 	case 3: // done: bind to the capabilities we use
 		c.mu.Lock()
 		var mask uint64
-		for _, n := range []string{ifPointer, ifPointerAbs, ifButton, ifScroll} {
+		for _, n := range []string{ifPointer, ifPointerAbs, ifButton, ifScroll, ifKeyboard} {
 			mask |= c.seatCap[m.obj][n]
 		}
 		c.mu.Unlock()
@@ -464,4 +473,20 @@ func (c *Client) Button(code uint32, down bool) error {
 // ScrollDiscrete scrolls by wheel notches in 1/120 units (positive = down/right).
 func (c *Client) ScrollDiscrete(dx, dy int32) error {
 	return c.frame(ifScroll, 2, func(e *enc) { e.i32(dx); e.i32(dy) })
+}
+
+// Key presses or releases a keyboard key (Linux evdev code, KEY_A = 30).
+func (c *Client) Key(code uint32, down bool) error {
+	st := uint32(0)
+	if down {
+		st = 1
+	}
+	return c.frame(ifKeyboard, 1, func(e *enc) { e.u32(code); e.u32(st) })
+}
+
+// HasKeyboard reports whether the compositor offers a keyboard device.
+func (c *Client) HasKeyboard() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.deviceFor(ifKeyboard) != nil
 }

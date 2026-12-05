@@ -1,7 +1,7 @@
 /* Test EIS server for CrossPointer (Guido Cauli <guido.cauli@gmail.com>).
  * usage: eis_server <socket-path> <sender|receiver>
  * sender:   the client sends input, we print what arrives.
- * receiver: we emit motion, button and scroll to the client. */
+ * receiver: we emit motion, button, scroll and keys to the client. */
 #include <libeis.h>
 #include <poll.h>
 #include <stdio.h>
@@ -22,6 +22,7 @@ static struct eis_device *mkdev(struct eis_seat *seat) {
 	eis_device_configure_capability(d, EIS_DEVICE_CAP_POINTER_ABSOLUTE);
 	eis_device_configure_capability(d, EIS_DEVICE_CAP_BUTTON);
 	eis_device_configure_capability(d, EIS_DEVICE_CAP_SCROLL);
+	eis_device_configure_capability(d, EIS_DEVICE_CAP_KEYBOARD);
 	struct eis_region *r = eis_device_new_region(d);
 	eis_region_set_size(r, 1920, 1080);
 	eis_region_set_offset(r, 0, 0);
@@ -57,6 +58,7 @@ int main(int argc, char **argv) {
 				eis_seat_configure_capability(s, EIS_DEVICE_CAP_POINTER_ABSOLUTE);
 				eis_seat_configure_capability(s, EIS_DEVICE_CAP_BUTTON);
 				eis_seat_configure_capability(s, EIS_DEVICE_CAP_SCROLL);
+				eis_seat_configure_capability(s, EIS_DEVICE_CAP_KEYBOARD);
 				eis_seat_add(s);
 				break; }
 			case EIS_EVENT_SEAT_BIND: {
@@ -71,6 +73,8 @@ int main(int argc, char **argv) {
 				printf("BUTTON %u %d\n", eis_event_button_get_button(e), eis_event_button_get_is_press(e)); break;
 			case EIS_EVENT_SCROLL_DISCRETE:
 				printf("SCROLL %d %d\n", eis_event_scroll_get_discrete_dx(e), eis_event_scroll_get_discrete_dy(e)); break;
+			case EIS_EVENT_KEYBOARD_KEY:
+				printf("KEY %u %d\n", eis_event_keyboard_get_key(e), eis_event_keyboard_get_key_is_press(e)); break;
 			case EIS_EVENT_CLIENT_DISCONNECT:
 				printf("BYE\n"); fflush(stdout); return 0;
 			default: break;
@@ -88,6 +92,10 @@ int main(int argc, char **argv) {
 			eis_device_button_button(d, 0x110, false);
 			eis_device_frame(d, now_us());
 			eis_device_scroll_discrete(d, 0, 120);
+			eis_device_frame(d, now_us());
+			eis_device_keyboard_key(d, 30, true);
+			eis_device_frame(d, now_us());
+			eis_device_keyboard_key(d, 30, false);
 			eis_device_frame(d, now_us());
 			eis_device_stop_emulating(d);
 		}

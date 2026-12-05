@@ -51,7 +51,7 @@ func newRig(t *testing.T, trusted bool) *rig { return newRigEdge(t, trusted, fal
 
 // newRigEdge is newRig, optionally with a barrier-reporting source backend
 // (rig.edge), which is never polled for its position.
-func newRigEdge(t *testing.T, trusted, edge bool) *rig {
+func newRigEdge(t *testing.T, trusted, edge bool, opts ...func(*SourceOptions, *ClientOptions)) *rig {
 	t.Helper()
 	dirS, dirC := t.TempDir(), t.TempDir()
 	idS, err := secure.LoadOrCreate(dirS, "src")
@@ -81,9 +81,14 @@ func newRigEdge(t *testing.T, trusted, edge bool) *rig {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	var src *Source
-	src = NewSource(SourceOptions{SelfID: "src", Name: "src", Backend: srcBackend, Logf: logf, Tick: 2 * time.Millisecond, Keepalive: 50 * time.Millisecond, Trusted: trS.Has,
+	so := SourceOptions{SelfID: "src", Name: "src", Backend: srcBackend, Logf: logf, Tick: 2 * time.Millisecond, Keepalive: 50 * time.Millisecond, Trusted: trS.Has,
 		// a front end typically reads the state back from the callback: this must not deadlock
-		OnChange: func() { _ = src.Layout(); _ = src.Peers(); _ = src.Owner() }})
+		OnChange: func() { _ = src.Layout(); _ = src.Peers(); _ = src.Owner() }}
+	co := ClientOptions{SelfID: "cli", Name: "cli", Backend: cliB, Logf: logf, Tick: 2 * time.Millisecond}
+	for _, o := range opts {
+		o(&so, &co)
+	}
+	src = NewSource(so)
 	ln, err := tls.Listen("tcp", "127.0.0.1:0", idS.TLSConfig(trS))
 	if err != nil {
 		t.Fatal(err)
@@ -91,7 +96,7 @@ func newRigEdge(t *testing.T, trusted, edge bool) *rig {
 	go src.Serve(ctx, ln)
 	go src.Run(ctx)
 
-	cli := NewClient(ClientOptions{SelfID: "cli", Name: "cli", Backend: cliB, Logf: logf, Tick: 2 * time.Millisecond})
+	cli := NewClient(co)
 	d := tls.Dialer{NetDialer: &net.Dialer{Timeout: 3 * time.Second}, Config: idC.TLSConfig(trC)}
 	conn, err := d.DialContext(ctx, "tcp", ln.Addr().String())
 	if err != nil {

@@ -29,7 +29,9 @@ type X11 struct {
 
 	mu       sync.Mutex
 	grabbed  bool
-	last     [2]int // last pointer position seen while grabbed
+	kgrab    bool          // keyboard captured
+	keysDown map[byte]bool // X keycodes seen down while captured (auto-repeat filter)
+	last     [2]int        // last pointer position seen while grabbed
 	center   [2]int
 	expectWp bool
 	wheelX   int
@@ -51,7 +53,7 @@ func NewX11() (*X11, error) {
 	scr := xproto.Setup(c).DefaultScreen(c)
 	b := &X11{
 		x: c, root: scr.Root, scrW: int(scr.WidthInPixels), scrH: int(scr.HeightInPixels),
-		events: make(chan Event, 1024), done: make(chan struct{}),
+		events: make(chan Event, 1024), done: make(chan struct{}), keysDown: map[byte]bool{},
 	}
 	b.center = [2]int{b.scrW / 2, b.scrH / 2}
 	if b.blank, err = b.makeBlankCursor(); err != nil {
@@ -138,6 +140,16 @@ func (b *X11) loop() {
 			continue
 		}
 		b.mu.Lock()
+		switch e := ev.(type) {
+		case xproto.KeyPressEvent:
+			b.key(e.Detail, true)
+			b.mu.Unlock()
+			continue
+		case xproto.KeyReleaseEvent:
+			b.key(e.Detail, false)
+			b.mu.Unlock()
+			continue
+		}
 		if !b.grabbed {
 			b.mu.Unlock()
 			continue
@@ -166,6 +178,32 @@ func (b *X11) loop() {
 		}
 		b.mu.Unlock()
 	}
+}
+
+// key forwards a captured key. While a key stays held the X server repeats it
+// as release+press pairs: a release of a key that is still physically down, and
+// a press of a key already down, are repeats and are dropped (the computer that
+// receives the key repeats it by itself).
+func (b *X11) key(detail xproto.Keycode, down bool) {
+	if !b.kgrab || detail < 9 {
+		return
+	}
+	d := byte(detail)
+	if down {
+		if b.keysDown[d] {
+			return
+		}
+		b.keysDown[d] = true
+	} else {
+		if !b.keysDown[d] {
+			return
+		}
+		if r, err := xproto.QueryKeymap(b.x).Reply(); err == nil && len(r.Keys) == 32 && r.Keys[d/8]&(1<<(d%8)) != 0 {
+			return // still held: auto-repeat
+		}
+		delete(b.keysDown, d)
+	}
+	b.send(Event{Kind: KeyEvent, Key: uint16(d) - 8, Down: down})
 }
 
 func abs(v int) int {
@@ -245,6 +283,55 @@ func (b *X11) SetGrab(on bool) error {
 	b.last = b.center
 	b.expectWp = true
 	xproto.WarpPointer(b.x, xproto.WindowNone, b.root, 0, 0, 0, 0, int16(b.center[0]), int16(b.center[1]))
+	b.x.Sync()
+	return nil
+}
+
+// SetKeyboardGrab implements Keyboard: an active keyboard grab on the root
+// window sends every key to this program instead of the focused window.
+func (b *X11) SetKeyboardGrab(on bool) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if on == b.kgrab {
+		return nil
+	}
+	if !on {
+		xproto.UngrabKeyboard(b.x, xproto.TimeCurrentTime)
+		b.kgrab = false
+		b.keysDown = map[byte]bool{}
+		b.x.Sync()
+		return nil
+	}
+	var status byte = 1
+	for i := 0; i < 20; i++ { // a menu may hold the keyboard for a moment
+		r, err := xproto.GrabKeyboard(b.x, false, b.root, xproto.TimeCurrentTime, xproto.GrabModeAsync, xproto.GrabModeAsync).Reply()
+		if err != nil {
+			return err
+		}
+		status = r.Status
+		if status == xproto.GrabStatusSuccess {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if status != xproto.GrabStatusSuccess {
+		return errors.New("x11: could not grab the keyboard")
+	}
+	b.kgrab = true
+	b.keysDown = map[byte]bool{}
+	return nil
+}
+
+// Key implements Keyboard through XTEST (X keycode = evdev code + 8).
+func (b *X11) Key(code uint16, down bool) error {
+	if code == 0 || code > 247 {
+		return ErrUnsupported
+	}
+	typ := byte(xproto.KeyRelease)
+	if down {
+		typ = xproto.KeyPress
+	}
+	b.fake(typ, byte(code)+8, 0, 0)
 	b.x.Sync()
 	return nil
 }
@@ -337,6 +424,7 @@ func (b *X11) Wheel(dx, dy int) error {
 // Close implements Backend.
 func (b *X11) Close() error {
 	_ = b.SetGrab(false)
+	_ = b.SetKeyboardGrab(false)
 	b.x.Close()
 	return nil
 }

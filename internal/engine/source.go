@@ -41,7 +41,10 @@ type SourceOptions struct {
 	Name    string
 	Layout  *geom.Layout
 	Backend input.Backend
-	Tick    time.Duration // polling interval of the local cursor (default 4 ms)
+	// ShareKeyboard sends this computer's keyboard to the peer that owns the
+	// cursor (when the peer accepts it and the backend can capture keys).
+	ShareKeyboard bool
+	Tick          time.Duration // polling interval of the local cursor (default 4 ms)
 	// Keepalive is the interval of the pings sent to peers (default 5 s); a peer
 	// that stays silent for 30 s is considered gone.
 	Keepalive time.Duration
@@ -63,6 +66,7 @@ type PeerInfo struct {
 type peer struct {
 	id, name, addr string
 	fp             string // pinned certificate fingerprint
+	keys           bool   // the peer accepts keystrokes
 
 	pc *proto.Conn
 	nc net.Conn
@@ -82,6 +86,9 @@ type Source struct {
 	peers  map[string]*peer
 	owner  string // "" = this computer owns the cursor
 	armed  bool
+
+	kgrab bool            // the local keyboard is captured and forwarded
+	held  map[uint16]bool // keys held while it is captured
 
 	noPosSince time.Time // when Position() started failing (zero while it works)
 	noPosWarn  bool
@@ -105,7 +112,7 @@ func NewSource(o SourceOptions) *Source {
 	if l == nil {
 		l = &geom.Layout{}
 	}
-	return &Source{o: o, layout: l.Clone(), peers: map[string]*peer{}, armed: true, notify: make(chan struct{}, 1), barrDirty: make(chan struct{}, 1)}
+	return &Source{o: o, layout: l.Clone(), peers: map[string]*peer{}, held: map[uint16]bool{}, armed: true, notify: make(chan struct{}, 1), barrDirty: make(chan struct{}, 1)}
 }
 
 // Layout returns a copy of the current layout.
@@ -311,6 +318,7 @@ func (s *Source) onActivation(a input.Activation) {
 	}
 	// nobody to give the cursor to (peer gone, layout changed): take it back
 	_ = s.o.Backend.SetGrab(false)
+	s.syncKeysLocked()
 }
 
 // closeAllLocked disconnects every peer (used on shutdown, so that a restarted
@@ -397,8 +405,47 @@ func (s *Source) enterLocked(p *peer, x, y int) {
 		return
 	}
 	s.owner = p.id
+	s.syncKeysLocked()
 	s.o.Logf.F("cursor -> %s (%d,%d)", p.name, x, y)
 	s.changed()
+}
+
+// Evdev codes of the emergency release combination.
+const (
+	keyLeftCtrl   = 29
+	keyLeftAlt    = 56
+	keyScrollLock = 70
+)
+
+// syncKeysLocked captures the local keyboard exactly while the cursor is on a
+// peer that accepts keystrokes, and releases it in every other case.
+func (s *Source) syncKeysLocked() {
+	kb, ok := s.o.Backend.(input.Keyboard)
+	if !ok {
+		return
+	}
+	want := false
+	if s.o.ShareKeyboard && s.owner != "" {
+		if p := s.peers[s.owner]; p != nil && p.keys {
+			want = true
+		}
+	}
+	if want == s.kgrab {
+		return
+	}
+	if err := kb.SetKeyboardGrab(want); err != nil {
+		if want {
+			s.o.Logf.F("keyboard: cannot capture it (%v): the mouse is shared without it", err)
+			s.kgrab = false
+			_ = kb.SetKeyboardGrab(false)
+			return
+		}
+		s.o.Logf.F("keyboard: release: %v", err)
+	}
+	s.kgrab = want
+	if !want {
+		s.held = map[uint16]bool{}
+	}
 }
 
 // releaseLocked gives the cursor back to the local computer, with no warp.
@@ -409,10 +456,12 @@ func (s *Source) releaseLocked() {
 		}
 		s.owner = ""
 		_ = s.o.Backend.SetGrab(false)
+		s.syncKeysLocked()
 		_ = s.o.Backend.Warp(s.park.X, s.park.Y)
 		return
 	}
 	_ = s.o.Backend.SetGrab(false)
+	s.syncKeysLocked()
 }
 
 func (s *Source) dropLocked(p *peer) {
@@ -421,6 +470,7 @@ func (s *Source) dropLocked(p *peer) {
 	if s.owner == p.id {
 		s.owner = ""
 		_ = s.o.Backend.SetGrab(false) // fail-safe: never leave the local mouse locked
+		s.syncKeysLocked()             // ... nor the keyboard
 		_ = s.o.Backend.Warp(s.park.X, s.park.Y)
 		s.armed = false
 		s.o.Logf.F("peer %s lost while owning the cursor: mouse restored locally", p.name)
@@ -470,6 +520,24 @@ func (s *Source) forward(ctx context.Context) {
 		}
 		var err error
 		switch e.Kind {
+		case input.KeyEvent:
+			if e.Down {
+				s.held[e.Key] = true
+			} else {
+				delete(s.held, e.Key)
+			}
+			// emergency exit: Left Ctrl + Left Alt + Scroll Lock gives everything back
+			if e.Down && e.Key == keyScrollLock && s.held[keyLeftCtrl] && s.held[keyLeftAlt] {
+				s.o.Logf.F("emergency release (Ctrl+Alt+Scroll Lock): mouse and keyboard back on this computer")
+				s.releaseLocked()
+				s.armed = false
+				s.changed()
+				s.mu.Unlock()
+				continue
+			}
+			if p.keys {
+				err = p.send(proto.TKey, proto.Key(e.Key, e.Down))
+			}
 		case input.Motion:
 			err = p.send(proto.TMotion, proto.Ints(e.DX, e.DY))
 		case input.Scroll:
@@ -535,11 +603,11 @@ func (s *Source) handle(nc net.Conn) (herr error) {
 	if h.Version != proto.Version {
 		return fmt.Errorf("protocol version %d not supported", h.Version)
 	}
-	p := &peer{id: h.NodeID, name: h.Name, addr: nc.RemoteAddr().String(), pc: pc, nc: nc}
+	p := &peer{id: h.NodeID, name: h.Name, addr: nc.RemoteAddr().String(), pc: pc, nc: nc, keys: h.Keyboard}
 	if tc, ok := nc.(*tls.Conn); ok {
 		p.fp, _ = secure.PeerFingerprint(tc)
 	}
-	if err := p.send(proto.THello, mustJSON(proto.Hello{Version: proto.Version, NodeID: s.o.SelfID, Name: s.o.Name})); err != nil {
+	if err := p.send(proto.THello, mustJSON(proto.Hello{Version: proto.Version, NodeID: s.o.SelfID, Name: s.o.Name, Keyboard: s.shares()})); err != nil {
 		return err
 	}
 
@@ -630,6 +698,7 @@ func (s *Source) onEdge(p *peer, x, y int, d geom.Dir) {
 		_ = p.send(proto.TLeave, nil)
 		s.owner = ""
 		_ = s.o.Backend.SetGrab(false)
+		s.syncKeysLocked()
 		if err := s.o.Backend.Warp(cr.X, cr.Y); err != nil {
 			s.o.Logf.F("warp: %v", err)
 		}
@@ -648,6 +717,7 @@ func (s *Source) onEdge(p *peer, x, y int, d geom.Dir) {
 	}
 	_ = p.send(proto.TLeave, nil)
 	s.owner = q.id
+	s.syncKeysLocked()
 	s.o.Logf.F("cursor %s -> %s (%d,%d)", p.name, q.name, cr.X, cr.Y)
 	s.changed()
 }
@@ -658,4 +728,10 @@ func mustJSON(v any) []byte {
 		panic(err)
 	}
 	return b
+}
+
+// shares reports whether this source offers its keyboard to the peers.
+func (s *Source) shares() bool {
+	_, ok := s.o.Backend.(input.Keyboard)
+	return ok && s.o.ShareKeyboard
 }

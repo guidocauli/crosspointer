@@ -29,10 +29,28 @@ var (
 	pEnumDisplayMonitors = user32.NewProc("EnumDisplayMonitors")
 	pSetProcessDPIAware  = user32.NewProc("SetProcessDPIAware")
 	pGetCurrentThreadID  = kernel32.NewProc("GetCurrentThreadId")
+	pGetAsyncKeyState    = user32.NewProc("GetAsyncKeyState")
 )
 
 const (
-	whMouseLL = 14
+	whKeyboardLL = 13
+	whMouseLL    = 14
+
+	wmKeyDown    = 0x0100
+	wmKeyUp      = 0x0101
+	wmSysKeyDown = 0x0104
+	wmSysKeyUp   = 0x0105
+
+	llkhfExtended = 0x01
+	llkhfInjected = 0x10
+
+	keyeventfExtended = 0x0001
+	keyeventfKeyUp    = 0x0002
+	keyeventfScancode = 0x0008
+
+	vkPause    = 0x13
+	vkSnapshot = 0x2C
+	vkNumLock  = 0x90
 
 	wmQuit        = 0x0012
 	wmMouseMove   = 0x0200
@@ -77,6 +95,24 @@ type msllHook struct {
 	Extra     uintptr
 }
 
+type kbdHook struct {
+	VkCode, ScanCode, Flags, Time uint32
+	Extra                         uintptr
+}
+
+// winKeyInput is the 64-bit layout of the Win32 INPUT structure holding a KEYBDINPUT.
+type winKeyInput struct {
+	Type    uint32
+	_       uint32
+	Vk      uint16
+	Scan    uint16
+	Flags   uint32
+	Time    uint32
+	_       uint32
+	Extra   uintptr
+	padding [8]byte
+}
+
 // input is the 64-bit layout of the Win32 INPUT structure holding a MOUSEINPUT.
 type winInput struct {
 	Type      uint32
@@ -99,7 +135,9 @@ type winInput struct {
 type Windows struct {
 	events  chan Event
 	grabbed atomic.Bool
+	kgrab   atomic.Bool
 	cx, cy  int32
+	preHeld sync.Map // virtual keys already down when the keyboard was captured
 	tid     uint32
 	mu      sync.Mutex
 }
@@ -165,6 +203,8 @@ func (w *Windows) Start() error {
 			ready <- err
 			return
 		}
+		// the keyboard hook is optional: without it only the mouse is shared
+		hk, _, _ := pSetWindowsHookEx.Call(whKeyboardLL, syscall.NewCallback(keyHookProc), 0, 0)
 		if runningUnderWine() {
 			wineInputWindow()
 		}
@@ -177,6 +217,9 @@ func (w *Windows) Start() error {
 			}
 		}
 		pUnhookWindowsHookEx.Call(h)
+		if hk != 0 {
+			pUnhookWindowsHookEx.Call(hk)
+		}
 	}()
 	return <-ready
 }
@@ -237,6 +280,100 @@ func hookProc(nCode, wParam, lParam uintptr) uintptr {
 		return 1
 	}
 	return next()
+}
+
+// keyHookProc captures the keyboard while it is shared.
+func keyHookProc(nCode, wParam, lParam uintptr) uintptr {
+	w := activeWindows.Load()
+	next := func() uintptr { r, _, _ := pCallNextHookEx.Call(0, nCode, wParam, lParam); return r }
+	if int32(nCode) < 0 || w == nil || !w.kgrab.Load() {
+		return next()
+	}
+	info := (*kbdHook)(unsafe.Pointer(lParam))
+	if info.Flags&llkhfInjected != 0 {
+		return next()
+	}
+	down := wParam == wmKeyDown || wParam == wmSysKeyDown
+	if !down && wParam != wmKeyUp && wParam != wmSysKeyUp {
+		return next()
+	}
+	// a key that was already down when the capture started: its release belongs
+	// to this computer (the other one never saw the press)
+	if !down {
+		if _, was := w.preHeld.LoadAndDelete(info.VkCode); was {
+			return next()
+		}
+	}
+	code, ok := winToEvdev(info)
+	if !ok {
+		return 1 // a key we cannot translate: swallowed rather than typed here
+	}
+	select {
+	case w.events <- Event{Kind: KeyEvent, Key: code, Down: down}:
+	default:
+	}
+	return 1
+}
+
+// winToEvdev translates a hook event to an evdev key.
+func winToEvdev(k *kbdHook) (uint16, bool) {
+	switch k.VkCode {
+	case vkPause:
+		return keyPause, true
+	case vkNumLock:
+		return 69, true
+	case vkSnapshot:
+		return 99, true
+	}
+	return ScanToEvdev(uint16(k.ScanCode&0xff), k.Flags&llkhfExtended != 0)
+}
+
+// SetKeyboardGrab implements Keyboard: while on, the keyboard hook swallows every
+// key and delivers it on Events().
+func (w *Windows) SetKeyboardGrab(on bool) error {
+	if on {
+		// keys held now keep working locally until they are released
+		for vk := 8; vk < 255; vk++ {
+			if r, _, _ := pGetAsyncKeyState.Call(uintptr(vk)); r&0x8000 != 0 {
+				w.preHeld.Store(uint32(vk), true)
+			}
+		}
+	} else {
+		w.preHeld.Range(func(k, _ any) bool { w.preHeld.Delete(k); return true })
+	}
+	w.kgrab.Store(on)
+	return nil
+}
+
+// Key implements Keyboard through SendInput with hardware scan codes, so that
+// the receiving applications and the keyboard layout see a real key.
+func (w *Windows) Key(code uint16, down bool) error {
+	in := winKeyInput{Type: 1}
+	if !down {
+		in.Flags |= keyeventfKeyUp
+	}
+	switch code {
+	case keyPause:
+		in.Vk = vkPause
+	case 69:
+		in.Vk, in.Flags = vkNumLock, in.Flags|keyeventfExtended
+	case 99:
+		in.Vk = vkSnapshot
+	default:
+		sc, ext, ok := EvdevToScan(code)
+		if !ok {
+			return ErrUnsupported
+		}
+		in.Scan, in.Flags = sc, in.Flags|keyeventfScancode
+		if ext {
+			in.Flags |= keyeventfExtended
+		}
+	}
+	r, _, err := pSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
+	if r == 0 {
+		return err
+	}
+	return nil
 }
 
 // SetGrab implements Backend.
@@ -323,6 +460,7 @@ func (w *Windows) Wheel(dx, dy int) error {
 // Close implements Backend.
 func (w *Windows) Close() error {
 	w.grabbed.Store(false)
+	w.kgrab.Store(false)
 	if w.tid != 0 {
 		pPostThreadMessage.Call(uintptr(w.tid), wmQuit, 0, 0)
 	}
@@ -353,3 +491,9 @@ func wineInputWindow() {
 		u.NewProc("ShowWindow").Call(hw, 8) // SW_SHOWNA
 	}
 }
+
+// compile-time checks that the INPUT structures have the 40 bytes Windows expects
+var (
+	_ = [1]struct{}{}[unsafe.Sizeof(winKeyInput{})-40]
+	_ = [1]struct{}{}[unsafe.Sizeof(winInput{})-40]
+)

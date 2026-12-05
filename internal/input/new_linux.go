@@ -20,13 +20,13 @@ func New(o Options) (Backend, error) {
 	case "evdev":
 		return newEvdev(o)
 	case "portal":
-		return NewPortal(portalRole(o), o.Monitors), nil
+		return newPortal(o), nil
 	case "", "auto":
 		if i := DetectIONSession(); i != nil {
 			return i, nil
 		}
 		if DetectPortal() {
-			return NewPortal(portalRole(o), o.Monitors), nil
+			return newPortal(o), nil
 		}
 		if os.Getenv("WAYLAND_DISPLAY") == "" && os.Getenv("DISPLAY") != "" {
 			return NewX11()
@@ -53,4 +53,10 @@ func portalRole(o Options) string {
 		return "source"
 	}
 	return "client"
+}
+
+func newPortal(o Options) *Portal {
+	p := NewPortal(portalRole(o), o.Monitors)
+	p.EnableKeyboard(o.Keyboard)
+	return p
 }

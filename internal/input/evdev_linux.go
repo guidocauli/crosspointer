@@ -43,6 +43,10 @@ type Evdev struct {
 	estY    float64
 	estInit bool
 
+	kbds  []*evdevKbd // physical keyboards, open only while the keyboard is captured
+	kgrab bool
+	kbd   *uinputDev // virtual keyboard used by Key (created on first use)
+
 	rel *uinputDev // relative pointer used by Move/Press/Wheel
 	abs *uinputDev // absolute pointer used by Warp when no PositionSource can warp
 }
@@ -61,26 +65,27 @@ const (
 	evRel = 0x02
 	evAbs = 0x03
 
-	relX         = 0x00
-	relY         = 0x01
-	relHWheel    = 0x06
-	relWheel     = 0x08
-	relWheelHi   = 0x0b
-	relHWheelHi  = 0x0c
-	btnLeft      = 0x110
-	btnRight     = 0x111
-	btnMiddle    = 0x112
-	btnSide      = 0x113
-	btnExtra     = 0x114
-	btnForward   = 0x115
-	btnBack      = 0x116
-	keyA         = 0x1e
-	absX         = 0x00
-	absY         = 0x01
-	synReport    = 0
-	virtualName  = "crosspointer virtual pointer"
-	virtualAbsNm = "crosspointer virtual absolute pointer"
-	absMax       = 32767
+	relX          = 0x00
+	relY          = 0x01
+	relHWheel     = 0x06
+	relWheel      = 0x08
+	relWheelHi    = 0x0b
+	relHWheelHi   = 0x0c
+	btnLeft       = 0x110
+	btnRight      = 0x111
+	btnMiddle     = 0x112
+	btnSide       = 0x113
+	btnExtra      = 0x114
+	btnForward    = 0x115
+	btnBack       = 0x116
+	keyA          = 0x1e
+	absX          = 0x00
+	absY          = 0x01
+	synReport     = 0
+	virtualName   = "crosspointer virtual pointer"
+	virtualAbsNm  = "crosspointer virtual absolute pointer"
+	virtualKbName = "crosspointer virtual keyboard"
+	absMax        = 32767
 )
 
 type inputEvent struct {
@@ -460,6 +465,10 @@ func (e *Evdev) Wheel(dx, dy int) error {
 // Close implements Backend.
 func (e *Evdev) Close() error {
 	_ = e.SetGrab(false)
+	_ = e.SetKeyboardGrab(false)
+	if e.kbd != nil {
+		e.kbd.close()
+	}
 	for _, d := range e.devs {
 		d.f.Close()
 	}

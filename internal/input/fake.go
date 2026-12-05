@@ -20,11 +20,15 @@ type Fake struct {
 	started bool
 	starts  int
 	GrabLog []bool
+
+	kgrab   bool
+	KeyGrab []bool          // history of SetKeyboardGrab calls
+	keys    map[uint16]bool // keys held by injection
 }
 
 // NewFake creates a fake backend with the given monitors; the cursor starts at (0,0).
 func NewFake(mons ...geom.Monitor) *Fake {
-	return &Fake{mons: mons, events: make(chan Event, 1024), pressed: map[Button]bool{}}
+	return &Fake{mons: mons, events: make(chan Event, 1024), pressed: map[Button]bool{}, keys: map[uint16]bool{}}
 }
 
 // Name implements Backend.
@@ -74,6 +78,9 @@ func (f *Fake) Events() <-chan Event { return f.events }
 func (f *Fake) Emit(e Event) {
 	f.mu.Lock()
 	g := f.grabbed
+	if e.Kind == KeyEvent {
+		g = f.kgrab
+	}
 	f.mu.Unlock()
 	if g {
 		f.events <- e
@@ -200,4 +207,40 @@ func (f *FakeEdge) Touch(x, y int, d geom.Dir) {
 	f.Fake.grabbed = true
 	f.Fake.mu.Unlock()
 	f.act <- Activation{X: x, Y: y, Dir: d}
+}
+
+// Key implements Keyboard.
+func (f *Fake) Key(code uint16, down bool) error {
+	f.mu.Lock()
+	if down {
+		f.keys[code] = true
+	} else {
+		delete(f.keys, code)
+	}
+	f.mu.Unlock()
+	f.logf("key %d %v", code, down)
+	return nil
+}
+
+// SetKeyboardGrab implements Keyboard.
+func (f *Fake) SetKeyboardGrab(on bool) error {
+	f.mu.Lock()
+	f.kgrab = on
+	f.KeyGrab = append(f.KeyGrab, on)
+	f.mu.Unlock()
+	return nil
+}
+
+// KeyboardGrabbed reports the current keyboard grab state.
+func (f *Fake) KeyboardGrabbed() bool { f.mu.Lock(); defer f.mu.Unlock(); return f.kgrab }
+
+// KeysHeld lists the keys currently held by injection.
+func (f *Fake) KeysHeld() []uint16 {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []uint16
+	for k := range f.keys {
+		out = append(out, k)
+	}
+	return out
 }

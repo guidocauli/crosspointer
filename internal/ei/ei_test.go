@@ -120,6 +120,19 @@ func TestSender(t *testing.T) {
 	if l := want(t, lines, "SCROLL"); l != "SCROLL 0 -120" {
 		t.Fatal(l)
 	}
+	if !c.HasKeyboard() {
+		t.Fatal("manca la tastiera")
+	}
+	if err := c.Key(30, true); err != nil {
+		t.Fatal(err)
+	}
+	if l := want(t, lines, "KEY"); l != "KEY 30 1" {
+		t.Fatal(l)
+	}
+	if err := c.Key(30, false); err != nil {
+		t.Fatal(err)
+	}
+	want(t, lines, "KEY 30 0")
 }
 
 func TestReceiver(t *testing.T) {
@@ -153,5 +166,11 @@ func TestReceiver(t *testing.T) {
 	}
 	if e := got(); e.Kind != ScrollDiscrete || e.Y != 120 {
 		t.Fatalf("scroll: %+v", e)
+	}
+	if e := got(); e.Kind != Key || e.Button != 30 || !e.Down {
+		t.Fatalf("tasto giù: %+v", e)
+	}
+	if e := got(); e.Kind != Key || e.Button != 30 || e.Down {
+		t.Fatalf("tasto su: %+v", e)
 	}
 }

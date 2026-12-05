@@ -7,6 +7,7 @@ package input
 #include <ApplicationServices/ApplicationServices.h>
 #include <pthread.h>
 #include <unistd.h>
+#include <string.h>
 
 typedef struct { int kind, a, b; } mdEvent;
 
@@ -103,6 +104,117 @@ static int md_start(void) {
 }
 
 static void md_set_grab(int on) { md_grabbed = on; }
+
+// ---- keyboard ----
+// Key events have their own tap, created on first use: a keyboard tap needs the
+// Input Monitoring permission, and without it the mouse must keep working.
+
+static volatile int md_kgrab = 0;
+static volatile int md_kstarted = 0; // 0 = not started, 1 = ok, -1 = failed, 2 = starting
+static CFMachPortRef md_ktap = NULL;
+static unsigned char md_pre[128]; // keys already down when the capture began
+
+// device dependent modifier bits (NX_DEVICE*KEYMASK in IOKit/hidsystem/IOLLEvent.h)
+static int md_devmask(int kc) {
+	switch (kc) {
+	case 0x3b: return 0x00000001; // left control
+	case 0x38: return 0x00000002; // left shift
+	case 0x3c: return 0x00000004; // right shift
+	case 0x37: return 0x00000008; // left command
+	case 0x36: return 0x00000010; // right command
+	case 0x3a: return 0x00000020; // left option
+	case 0x3d: return 0x00000040; // right option
+	case 0x3e: return 0x00002000; // right control
+	}
+	return 0;
+}
+
+static CGEventRef md_kcb(CGEventTapProxy proxy, CGEventType type, CGEventRef ev, void *ud) {
+	if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
+		if (md_ktap) CGEventTapEnable(md_ktap, true);
+		return ev;
+	}
+	if (!md_kgrab) return ev;
+	int kc = (int)CGEventGetIntegerValueField(ev, kCGKeyboardEventKeycode);
+	if (kc < 0 || kc > 127) return ev;
+	int down;
+	if (type == kCGEventKeyDown || type == kCGEventKeyUp) {
+		down = (type == kCGEventKeyDown);
+		// auto-repeat: the receiving computer repeats the key by itself
+		if (down && CGEventGetIntegerValueField(ev, kCGKeyboardEventAutorepeat)) return NULL;
+	} else if (type == kCGEventFlagsChanged) {
+		CGEventFlags f = CGEventGetFlags(ev);
+		if (kc == 0x39) { // caps lock reports its state, not the key: forward a tap
+			md_push(4, kc, 1);
+			md_push(4, kc, 0);
+			return NULL;
+		}
+		int m = md_devmask(kc);
+		if (m) down = (((int)f) & m) != 0;
+		else if (kc == 0x3f) down = (f & kCGEventFlagMaskSecondaryFn) != 0;
+		else return ev;
+	} else {
+		return ev;
+	}
+	// released after being down before the capture: that release belongs to this computer
+	if (!down && md_pre[kc]) { md_pre[kc] = 0; return ev; }
+	md_push(4, kc, down);
+	return NULL;
+}
+
+static void *md_kthread(void *arg) {
+	CGEventMask mask = CGEventMaskBit(kCGEventKeyDown) | CGEventMaskBit(kCGEventKeyUp) | CGEventMaskBit(kCGEventFlagsChanged);
+	md_ktap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault, mask, md_kcb, NULL);
+	if (!md_ktap) { md_kstarted = -1; return NULL; }
+	CFRunLoopSourceRef src = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, md_ktap, 0);
+	CFRunLoopAddSource(CFRunLoopGetCurrent(), src, kCFRunLoopCommonModes);
+	CGEventTapEnable(md_ktap, true);
+	md_kstarted = 1;
+	CFRunLoopRun();
+	return NULL;
+}
+
+static int md_start_keys(void) {
+	if (md_kstarted == 1) return 1;
+	if (md_kstarted == 0) {
+		md_kstarted = 2;
+		pthread_t t;
+		if (pthread_create(&t, NULL, md_kthread, NULL) != 0) { md_kstarted = -1; return -1; }
+	}
+	while (md_kstarted == 2) usleep(1000);
+	return md_kstarted;
+}
+
+static void md_set_kgrab(int on) {
+	if (on) {
+		for (int kc = 0; kc < 128; kc++)
+			md_pre[kc] = CGEventSourceKeyState(kCGEventSourceStateHIDSystemState, (CGKeyCode)kc) ? 1 : 0;
+	} else {
+		memset(md_pre, 0, sizeof md_pre);
+	}
+	md_kgrab = on;
+}
+
+static int md_devbits = 0;   // injected modifiers currently held
+static int md_caps = 0;      // injected caps lock state
+
+static void md_key(int kc, int down) {
+	int m = md_devmask(kc);
+	if (m) { if (down) md_devbits |= m; else md_devbits &= ~m; }
+	if (kc == 0x39 && down) md_caps = !md_caps;
+	CGEventFlags f = 0;
+	if (md_devbits & (0x2 | 0x4)) f |= kCGEventFlagMaskShift;
+	if (md_devbits & (0x1 | 0x2000)) f |= kCGEventFlagMaskControl;
+	if (md_devbits & (0x20 | 0x40)) f |= kCGEventFlagMaskAlternate;
+	if (md_devbits & (0x8 | 0x10)) f |= kCGEventFlagMaskCommand;
+	if (md_caps) f |= kCGEventFlagMaskAlphaShift;
+	if (kc == 0x3f && down) f |= kCGEventFlagMaskSecondaryFn;
+	CGEventRef e = CGEventCreateKeyboardEvent(NULL, (CGKeyCode)kc, down ? true : false);
+	if (!e) return;
+	CGEventSetFlags(e, f);
+	CGEventPost(kCGHIDEventTap, e);
+	CFRelease(e);
+}
 
 static int md_pos(double *x, double *y) {
 	CGEventRef e = CGEventCreate(NULL);
@@ -282,6 +394,12 @@ func (d *Darwin) pump() {
 			e = Event{Kind: ButtonEvent, Button: Button(ev.a), Down: ev.b == 1}
 		case 3:
 			e = Event{Kind: Scroll, DX: int(ev.a), DY: int(ev.b)}
+		case 4:
+			code, ok := MacToEvdev(uint16(ev.a))
+			if !ok {
+				continue
+			}
+			e = Event{Kind: KeyEvent, Key: code, Down: ev.b == 1}
 		default:
 			continue
 		}
@@ -299,6 +417,27 @@ func (d *Darwin) SetGrab(on bool) error {
 		v = 1
 	}
 	C.md_set_grab(v)
+	return nil
+}
+
+// SetKeyboardGrab implements Keyboard: a second event tap swallows the keys while
+// the keyboard is shared. It is created on first use because it needs the Input
+// Monitoring permission, which the mouse alone does not.
+func (d *Darwin) SetKeyboardGrab(on bool) error {
+	if on && C.md_start_keys() != 1 {
+		return errors.New("macos: cannot capture the keyboard; allow this application in System Settings > Privacy & Security > Input Monitoring")
+	}
+	C.md_set_kgrab(boolInt(on))
+	return nil
+}
+
+// Key implements Keyboard.
+func (d *Darwin) Key(code uint16, down bool) error {
+	vk, ok := EvdevToMac(code)
+	if !ok {
+		return ErrUnsupported
+	}
+	C.md_key(C.int(vk), boolInt(down))
 	return nil
 }
 
@@ -375,6 +514,7 @@ func (d *Darwin) Wheel(dx, dy int) error {
 // Close implements Backend.
 func (d *Darwin) Close() error {
 	C.md_set_grab(0)
+	C.md_set_kgrab(0)
 	select {
 	case <-d.closed:
 	default:

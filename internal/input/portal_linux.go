@@ -39,7 +39,8 @@ const (
 	ifRemote   = "org.freedesktop.portal.RemoteDesktop"
 	ifCapture  = "org.freedesktop.portal.InputCapture"
 
-	devPointer = 2 // RemoteDesktop device type / InputCapture capability
+	devKeyboard = 1 // RemoteDesktop device type / InputCapture capability
+	devPointer  = 2
 )
 
 // Linux evdev button codes
@@ -62,6 +63,7 @@ type portalResp struct {
 type Portal struct {
 	role     string
 	fallback []geom.Monitor
+	keys     bool // also ask the portal for the keyboard (consent dialog included)
 
 	conn   *dbus.Conn
 	sender string
@@ -89,6 +91,7 @@ type Portal struct {
 	barriers []geom.Segment
 	barDir   map[uint32]geom.Dir
 	grabbed  bool
+	kgrab    bool // forward the captured keys
 	actID    uint32
 	last     *Activation
 	remX     float64
@@ -109,6 +112,10 @@ func NewPortal(role string, fallback []geom.Monitor) *Portal {
 		acts:    make(chan Activation, 16),
 	}
 }
+
+// EnableKeyboard makes the sessions created by Start include the keyboard:
+// injection for a client, capture for a source. Call it before Start.
+func (p *Portal) EnableKeyboard(on bool) { p.keys = on }
 
 // DetectPortal reports whether this looks like a GNOME or KDE Wayland session
 // where the portal backend is the right one.
@@ -306,7 +313,11 @@ func (p *Portal) startInject() error {
 	}
 	session := dbus.ObjectPath(sh)
 	if _, err = p.request(ifRemote, "SelectDevices", func(o map[string]dbus.Variant) []any {
-		o["types"] = dbus.MakeVariant(uint32(devPointer))
+		t := uint32(devPointer)
+		if p.keys {
+			t |= devKeyboard
+		}
+		o["types"] = dbus.MakeVariant(t)
 		return []any{session, o}
 	}); err != nil {
 		return err
@@ -344,7 +355,11 @@ func (p *Portal) startInject() error {
 func (p *Portal) startCapture() error {
 	res, err := p.request(ifCapture, "CreateSession", func(o map[string]dbus.Variant) []any {
 		p.sessionOpts(o)
-		o["capabilities"] = dbus.MakeVariant(uint32(devPointer))
+		caps := uint32(devPointer)
+		if p.keys {
+			caps |= devKeyboard
+		}
+		o["capabilities"] = dbus.MakeVariant(caps)
 		return []any{"", o}
 	})
 	if err != nil {
@@ -391,6 +406,9 @@ func (p *Portal) pump(c *ei.Client) {
 	for e := range c.Events() {
 		p.mu.Lock()
 		on := p.grabbed
+		if e.Kind == ei.Key {
+			on = on && p.kgrab
+		}
 		p.mu.Unlock()
 		if !on {
 			continue
@@ -421,6 +439,10 @@ func (p *Portal) forward(e ei.Event) {
 	case ei.Button:
 		if b, ok := portalButton(e.Button); ok {
 			push(Event{Kind: ButtonEvent, Button: b, Down: e.Down})
+		}
+	case ei.Key:
+		if e.Button > 0 && e.Button < 0x10000 {
+			push(Event{Kind: KeyEvent, Key: uint16(e.Button), Down: e.Down})
 		}
 	case ei.ScrollDiscrete:
 		push(Event{Kind: Scroll, DX: int(e.X), DY: -int(e.Y)}) // ei: positive = down; ours: positive = up
@@ -667,6 +689,32 @@ func (p *Portal) SetGrab(on bool) error {
 		"activation_id":   dbus.MakeVariant(id),
 		"cursor_position": dbus.MakeVariant([]float64{x, y}),
 	}).Err
+}
+
+// SetKeyboardGrab implements Keyboard for the source. The compositor captures
+// the keyboard together with the pointer (it is part of the session), so this
+// only says whether the captured keys are forwarded; without EnableKeyboard the
+// session has no keyboard at all.
+func (p *Portal) SetKeyboardGrab(on bool) error {
+	if p.role != "source" || !p.keys {
+		return ErrUnsupported
+	}
+	p.mu.Lock()
+	p.kgrab = on
+	p.mu.Unlock()
+	return nil
+}
+
+// Key implements Keyboard for the client.
+func (p *Portal) Key(code uint16, down bool) error {
+	if p.role != "client" || !p.keys {
+		return ErrUnsupported
+	}
+	c, err := p.injector()
+	if err != nil {
+		return err
+	}
+	return c.Key(uint32(code), down)
 }
 
 // ---- injection (client role) ----

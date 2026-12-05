@@ -90,6 +90,32 @@ func newUinputRel() (*uinputDev, error) {
 	return finish(f, virtualName)
 }
 
+// newUinputKbd creates a virtual keyboard able to type every key code the
+// protocol can carry. It has no EV_REP, so the kernel does not repeat keys: the
+// desktop does, from the key-down it received.
+func newUinputKbd() (*uinputDev, error) {
+	f, err := openUinput()
+	if err != nil {
+		return nil, err
+	}
+	for _, step := range []struct {
+		req uintptr
+		bit int
+	}{{uiSetEvBit, evKey}, {uiSetEvBit, evSyn}} {
+		if err := setBit(f, step.req, step.bit); err != nil {
+			f.Close()
+			return nil, err
+		}
+	}
+	for code := 1; code < 249; code++ {
+		if err := setBit(f, uiSetKeyBit, code); err != nil {
+			f.Close()
+			return nil, err
+		}
+	}
+	return finish(f, virtualKbName)
+}
+
 func newUinputAbs() (*uinputDev, error) {
 	f, err := openUinput()
 	if err != nil {

@@ -40,7 +40,7 @@ func Run(ctx context.Context, cfg *Config, cb Callbacks, started func(*Runtime))
 	if err != nil {
 		return err
 	}
-	be, err := input.New(input.Options{Backend: cfg.Backend, Monitors: mons, Role: cfg.Role})
+	be, err := input.New(input.Options{Backend: cfg.Backend, Monitors: mons, Role: cfg.Role, Keyboard: cfg.Keyboard})
 	if err != nil {
 		return err
 	}
@@ -60,7 +60,7 @@ func Run(ctx context.Context, cfg *Config, cb Callbacks, started func(*Runtime))
 func runSource(ctx context.Context, cfg *Config, cb Callbacks, rt *Runtime, id *secure.Identity, trust *secure.Trust, be input.Backend, started func(*Runtime)) error {
 	layout := cfg.Layout
 	src := engine.NewSource(engine.SourceOptions{
-		SelfID: cfg.NodeID, Name: cfg.Name, Layout: &layout, Backend: be, Logf: cb.Logf, Trusted: trust.Has,
+		SelfID: cfg.NodeID, Name: cfg.Name, Layout: &layout, Backend: be, ShareKeyboard: cfg.Keyboard, Logf: cb.Logf, Trusted: trust.Has,
 		OnChange: func() {
 			cfg.SetLayout(rt.Source.Layout())
 			cfg.NoteHosts(rt.Source.Peers(), time.Now())
@@ -96,7 +96,7 @@ func runClient(ctx context.Context, cfg *Config, cb Callbacks, rt *Runtime, id *
 		return errors.New("source address not set")
 	}
 	cli := engine.NewClient(engine.ClientOptions{
-		SelfID: cfg.NodeID, Name: cfg.Name, Backend: be, Logf: cb.Logf, OnState: cb.OnState,
+		SelfID: cfg.NodeID, Name: cfg.Name, Backend: be, AcceptKeyboard: cfg.Keyboard, Logf: cb.Logf, OnState: cb.OnState,
 	})
 	rt.Client = cli
 	if started != nil {

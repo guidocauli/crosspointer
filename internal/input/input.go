@@ -29,6 +29,7 @@ const (
 	Motion Kind = iota + 1
 	ButtonEvent
 	Scroll
+	KeyEvent
 )
 
 // Event is one captured mouse event, delivered only while the backend is grabbed.
@@ -36,7 +37,8 @@ type Event struct {
 	Kind   Kind
 	DX, DY int    // Motion: pixels; Scroll: 1/120 notch units (DX horizontal, DY vertical)
 	Button Button // ButtonEvent
-	Down   bool   // ButtonEvent
+	Down   bool   // ButtonEvent, KeyEvent
+	Key    uint16 // KeyEvent: physical key, Linux evdev code (see keys.go)
 }
 
 // ErrUnsupported is returned by operations a backend cannot perform.
@@ -71,6 +73,23 @@ type Backend interface {
 
 	// Close releases every resource and any grab.
 	Close() error
+}
+
+// Keyboard is implemented by backends that can share the keyboard. Keys are
+// always physical keys named by their Linux evdev code, so the computer that
+// receives them applies its own layout; the backends translate to and from
+// their native codes.
+//
+// A backend may support only one direction: it returns ErrUnsupported from the
+// other method (a Wayland client that can only inject, a source that can only
+// capture).
+type Keyboard interface {
+	// Key presses or releases a physical key on this computer.
+	Key(code uint16, down bool) error
+	// SetKeyboardGrab(true) makes the physical keyboard stop acting on the local
+	// desktop and deliver KeyEvent events on Events(); SetKeyboardGrab(false)
+	// restores it. It is idempotent and independent of SetGrab.
+	SetKeyboardGrab(on bool) error
 }
 
 // Activation reports that the cursor touched a barrier. By the time it is

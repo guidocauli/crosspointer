@@ -33,6 +33,7 @@ type ION struct {
 	strm    net.Conn
 	live    bool        // the event stream is connected
 	grabbed atomic.Bool // this backend asked for the grab
+	kgrab   atomic.Bool // ... and for the keyboard grab
 	done    chan struct{}
 	once    sync.Once
 }
@@ -215,6 +216,7 @@ func (i *ION) connectStream() error {
 				DX     float64 `json:"dx"`
 				DY     float64 `json:"dy"`
 				Button int     `json:"button"`
+				Code   int     `json:"code"`
 				Down   bool    `json:"down"`
 			}
 			if json.Unmarshal(line, &e) != nil {
@@ -236,6 +238,11 @@ func (i *ION) connectStream() error {
 				ev = Event{Kind: ButtonEvent, Button: b, Down: e.Down}
 			case "axis":
 				ev = Event{Kind: Scroll, DX: int(e.DX), DY: int(e.DY)}
+			case "key":
+				if e.Code <= 0 || e.Code > 247 {
+					continue
+				}
+				ev = Event{Kind: KeyEvent, Key: uint16(e.Code), Down: e.Down}
 			default:
 				continue
 			}
@@ -274,6 +281,29 @@ func (i *ION) SetGrab(on bool) error {
 	return err
 }
 
+// SetKeyboardGrab implements Keyboard: like the mouse grab it lives as long as
+// the stream, so a crash of the daemon gives the keyboard back to the desktop.
+func (i *ION) SetKeyboardGrab(on bool) error {
+	if on {
+		if err := i.connectStream(); err != nil {
+			return err
+		}
+	}
+	err := i.call(map[string]any{"cmd": "share-keys", "on": on}, nil)
+	if err == nil {
+		i.kgrab.Store(on)
+	} else if on {
+		return fmt.Errorf("%w (does this Core:WM have the keyboard part of the ion-condivisione-mouse patch?)", err)
+	}
+	return err
+}
+
+// Key implements Keyboard: the compositor treats it like a physical key
+// (shortcuts, the lock screen, the focused window).
+func (i *ION) Key(code uint16, down bool) error {
+	return i.call(map[string]any{"cmd": "share-key", "code": code, "down": down}, nil)
+}
+
 // Events implements Backend.
 func (i *ION) Events() <-chan Event { return i.ev }
 
@@ -307,6 +337,9 @@ func (i *ION) Close() error {
 		close(i.done)
 		if i.grabbed.Load() { // never release a grab that belongs to another daemon
 			_ = i.call(map[string]any{"cmd": "share-grab", "on": false}, nil)
+		}
+		if i.kgrab.Load() {
+			_ = i.call(map[string]any{"cmd": "share-keys", "on": false}, nil)
 		}
 		i.sm.Lock()
 		if i.strm != nil {

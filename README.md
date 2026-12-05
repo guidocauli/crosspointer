@@ -129,9 +129,20 @@ Porte: 24800/tcp (sessione) e 24801/tcp (solo durante l'associazione).
 - macOS: concedere Accessibilità e Monitoraggio input all'applicazione.
 - Windows: per controllare anche le finestre con privilegi elevati, eseguire con privilegi elevati.
 
+## Tastiera condivisa
+
+La tastiera del sorgente segue il mouse: i tasti vanno al computer in cui si trova il puntatore. Va attivata su **entrambi** i lati: sul sorgente ("condividi la tastiera") e su ogni client ("accetta la tastiera").
+
+- Interfaccia grafica: casella "Tastiera" nella pagina dei controlli.
+- Da terminale: `crosspointerd config set keyboard on` (oppure `off`); `crosspointerd id` mostra lo stato.
+- Uscita di emergenza: **Ctrl sinistro + Alt sinistro + Bloc Scorr** sul sorgente rilascia subito mouse e tastiera.
+- GNOME/KDE (portal): il consenso del desktop include la tastiera. macOS: serve anche il permesso Monitoraggio input.
+- ION: serve la patch aggiornata (`ion-condivisione-mouse.patch`, comandi `share-keys` e `share-key`).
+
 ## Limiti noti di questa versione
 
-- Solo mouse; niente tastiera, clipboard, trascinamento di file.
+- Niente clipboard né trascinamento di file; la tastiera è opzionale (vedi sotto).
+- Tastiera: i tasti viaggiano come tasti fisici e ogni computer applica il proprio layout. Un tasto tenuto premuto mentre il mouse cambia schermo può restare incastrato su X11/evdev (Windows e macOS lo gestiscono). Windows non permette di catturare Ctrl+Alt+Canc e alcune combinazioni col tasto Windows. Backend portal: la tastiera è catturata insieme al puntatore per tutta la sessione. macOS e Windows reali non sono stati provati.
 - Topologia a stella (la sorgente decide); la scoperta automatica (mDNS) e più
   mouse fisici su macchine diverse non ci sono ancora.
 - Con DPI diversi tra computer, le coordinate sono pixel logici (macOS e

@@ -36,16 +36,19 @@ const (
 
 // Config is the persistent configuration (config.json).
 type Config struct {
-	NodeID     string      `json:"node_id"`
-	Name       string      `json:"name"`
-	Role       string      `json:"role"`
-	Listen     string      `json:"listen"`      // source: address to listen on
-	SourceAddr string      `json:"source_addr"` // client: host:port of the source
-	PairAddr   string      `json:"pair_addr"`   // address used while pairing
-	Backend    string      `json:"backend"`     // auto, x11, evdev, ion
-	Screen     string      `json:"screen"`      // WxH override for compositors without monitor info
-	Layout     geom.Layout `json:"layout"`
-	Hosts      []Host      `json:"hosts,omitempty"` // computers seen so far, for the enrollment list
+	NodeID     string `json:"node_id"`
+	Name       string `json:"name"`
+	Role       string `json:"role"`
+	Listen     string `json:"listen"`      // source: address to listen on
+	SourceAddr string `json:"source_addr"` // client: host:port of the source
+	PairAddr   string `json:"pair_addr"`   // address used while pairing
+	Backend    string `json:"backend"`     // auto, x11, evdev, ion
+	Screen     string `json:"screen"`      // WxH override for compositors without monitor info
+	// Keyboard: a source shares its keyboard with the computer that has the
+	// cursor; a client accepts the source's keystrokes. Off by default.
+	Keyboard bool        `json:"keyboard,omitempty"`
+	Layout   geom.Layout `json:"layout"`
+	Hosts    []Host      `json:"hosts,omitempty"` // computers seen so far, for the enrollment list
 
 	dir string
 	mu  sync.Mutex // guards Hosts

@@ -11,4 +11,8 @@ type Options struct {
 	Monitors []geom.Monitor
 	// Role is "source" or "client"; backends that depend on it (portal) use it.
 	Role string
+	// Keyboard asks the backend to take part in keyboard sharing: a source
+	// captures keys, a client accepts them. Only the portal backend needs to know
+	// in advance (its consent dialog and capture session depend on it).
+	Keyboard bool
 }

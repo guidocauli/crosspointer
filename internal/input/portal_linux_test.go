@@ -65,7 +65,7 @@ func (r fakeRemote) CreateSession(s dbus.Sender, o map[string]dbus.Variant) (dbu
 	return r.f.respond(s, o, map[string]dbus.Variant{"session_handle": dbus.MakeVariant(sessionOf(o))}), nil
 }
 func (r fakeRemote) SelectDevices(s dbus.Sender, sess dbus.ObjectPath, o map[string]dbus.Variant) (dbus.ObjectPath, *dbus.Error) {
-	r.f.note("SelectDevices")
+	r.f.note(fmt.Sprintf("SelectDevices types=%v", o["types"].Value()))
 	return r.f.respond(s, o, nil), nil
 }
 func (r fakeRemote) Start(s dbus.Sender, sess dbus.ObjectPath, parent string, o map[string]dbus.Variant) (dbus.ObjectPath, *dbus.Error) {
@@ -78,6 +78,7 @@ func (r fakeRemote) ConnectToEIS(sess dbus.ObjectPath, o map[string]dbus.Variant
 type fakeCapture struct{ f *fakePortal }
 
 func (r fakeCapture) CreateSession(s dbus.Sender, parent string, o map[string]dbus.Variant) (dbus.ObjectPath, *dbus.Error) {
+	r.f.note(fmt.Sprintf("CaptureSession capabilities=%v", o["capabilities"].Value()))
 	return r.f.respond(s, o, map[string]dbus.Variant{"session_handle": dbus.MakeVariant(sessionOf(o))}), nil
 }
 func (r fakeCapture) GetZones(s dbus.Sender, sess dbus.ObjectPath, o map[string]dbus.Variant) (dbus.ObjectPath, *dbus.Error) {
@@ -310,5 +311,123 @@ func TestPortalSourceCaptures(t *testing.T) {
 	}
 	if pos, _ := rel["cursor_position"].Value().([]float64); len(pos) != 2 || pos[0] != 1916 || pos[1] != 500 {
 		t.Fatalf("release position %v", rel["cursor_position"])
+	}
+}
+
+func (f *fakePortal) logged() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return strings.Join(f.log, "|")
+}
+
+func TestPortalClientKeys(t *testing.T) {
+	dir := t.TempDir()
+	sock, lines, _ := startEIS(t, dir, "sender", false)
+	f := newFake(t, "", sock)
+	p := NewPortal("client", nil)
+	p.EnableKeyboard(true)
+	defer p.Close()
+	if err := p.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(f.logged(), "SelectDevices types=3") {
+		t.Fatalf("the keyboard must be requested with the pointer: %s", f.logged())
+	}
+	var kb Keyboard = p
+	if err := kb.Key(30, true); err != nil {
+		t.Fatal(err)
+	}
+	waitLine(t, lines, "KEY 30 1")
+	if err := kb.Key(30, false); err != nil {
+		t.Fatal(err)
+	}
+	waitLine(t, lines, "KEY 30 0")
+	if err := kb.SetKeyboardGrab(true); err != ErrUnsupported {
+		t.Fatalf("a client cannot capture: %v", err)
+	}
+}
+
+func TestPortalClientWithoutKeyboardRefuses(t *testing.T) {
+	dir := t.TempDir()
+	sock, _, _ := startEIS(t, dir, "sender", false)
+	f := newFake(t, "", sock)
+	p := NewPortal("client", nil)
+	defer p.Close()
+	if err := p.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(f.logged(), "SelectDevices types=2") {
+		t.Fatalf("pointer only expected: %s", f.logged())
+	}
+	if err := p.Key(30, true); err != ErrUnsupported {
+		t.Fatalf("Key without keyboard: %v", err)
+	}
+}
+
+func portalSourceKeys(t *testing.T, forward bool) []Event {
+	dir := t.TempDir()
+	sock, _, stdin := startEIS(t, dir, "receiver", true)
+	f := newFake(t, sock, "")
+	p := NewPortal("source", nil)
+	p.EnableKeyboard(true)
+	t.Cleanup(func() { p.Close() })
+	if err := p.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(f.logged(), "CaptureSession capabilities=3") {
+		t.Fatalf("the keyboard must be captured with the pointer: %s", f.logged())
+	}
+	if err := p.SetBarriers([]geom.Segment{{X1: 1919, Y1: 0, X2: 1919, Y2: 1079, Dir: geom.Right}}); err != nil {
+		t.Fatal(err)
+	}
+	sess := string(p.capS)
+	_ = f.conn.Emit(dbus.ObjectPath(sess), ifCapture+".Activated", dbus.ObjectPath(sess), map[string]dbus.Variant{
+		"activation_id":   dbus.MakeVariant(uint32(7)),
+		"barrier_id":      dbus.MakeVariant(uint32(1)),
+		"cursor_position": dbus.MakeVariant([]float64{1919, 500}),
+	})
+	<-p.Activations()
+	if err := p.SetGrab(true); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.SetKeyboardGrab(forward); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = stdin.Write([]byte("go\n"))
+	var got []Event
+	deadline := time.After(2 * time.Second)
+	for {
+		select {
+		case e := <-p.Events():
+			got = append(got, e)
+			if e.Kind == Scroll && !forward {
+				time.Sleep(200 * time.Millisecond) // let the keys that follow be dropped
+				for len(p.Events()) > 0 {
+					got = append(got, <-p.Events())
+				}
+				return got
+			}
+			if e.Kind == KeyEvent && !e.Down {
+				return got
+			}
+		case <-deadline:
+			return got
+		}
+	}
+}
+
+func TestPortalSourceForwardsKeys(t *testing.T) {
+	got := portalSourceKeys(t, true)
+	n := len(got)
+	if n < 2 || got[n-2] != (Event{Kind: KeyEvent, Key: 30, Down: true}) || got[n-1] != (Event{Kind: KeyEvent, Key: 30}) {
+		t.Fatalf("events: %+v", got)
+	}
+}
+
+func TestPortalSourceDropsKeysWhenNotForwarding(t *testing.T) {
+	for _, e := range portalSourceKeys(t, false) {
+		if e.Kind == KeyEvent {
+			t.Fatalf("a key leaked: %+v", e)
+		}
 	}
 }

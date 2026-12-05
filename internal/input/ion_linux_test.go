@@ -157,3 +157,151 @@ func TestIONWithoutPatch(t *testing.T) {
 		t.Fatalf("Start: %v", err)
 	}
 }
+
+// A mock ION that speaks the keyboard commands: the backend must turn the
+// compositor's key events into KeyEvents and its Key calls into share-key.
+func TestIONKeyboardMock(t *testing.T) {
+	dir := t.TempDir()
+	sock := dir + "/corewm.sock"
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	cmds := make(chan string, 16)
+	stream := make(chan net.Conn, 1)
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				r := bufio.NewReader(c)
+				for {
+					line, err := r.ReadBytes('\n')
+					if err != nil {
+						return
+					}
+					l := string(line)
+					cmds <- strings.TrimSpace(l)
+					if strings.Contains(l, `"share-stream"`) {
+						stream <- c
+					}
+					_, _ = c.Write([]byte(`{"ok":true}` + "\n"))
+				}
+			}()
+		}
+	}()
+	i := &ION{sock: sock, ev: make(chan Event, 8), done: make(chan struct{})}
+	defer i.Close()
+	if err := i.Start(); err != nil {
+		t.Fatal(err)
+	}
+	var kb Keyboard = i
+	if err := kb.SetKeyboardGrab(true); err != nil {
+		t.Fatal(err)
+	}
+	if err := kb.Key(30, true); err != nil {
+		t.Fatal(err)
+	}
+	var seen []string
+	for len(seen) < 3 {
+		select {
+		case c := <-cmds:
+			seen = append(seen, c)
+		case <-time.After(time.Second):
+			t.Fatalf("commands so far: %v", seen)
+		}
+	}
+	if !strings.Contains(seen[1], `"share-keys"`) || !strings.Contains(seen[1], `"on":true`) {
+		t.Errorf("grab command: %s", seen[1])
+	}
+	if !strings.Contains(seen[2], `"share-key"`) || !strings.Contains(seen[2], `"code":30`) || !strings.Contains(seen[2], `"down":true`) {
+		t.Errorf("key command: %s", seen[2])
+	}
+	// events pushed by the compositor on the stream
+	sc := <-stream
+	_, _ = sc.Write([]byte(`{"event":"key","code":30,"down":true}` + "\n" + `{"event":"key","code":0,"down":true}` + "\n" + `{"event":"key","code":42,"down":false}` + "\n"))
+	for _, want := range []Event{{Kind: KeyEvent, Key: 30, Down: true}, {Kind: KeyEvent, Key: 42}} {
+		select {
+		case e := <-i.Events():
+			if e != want {
+				t.Fatalf("event %+v, want %+v", e, want)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("no event %+v", want)
+		}
+	}
+}
+
+// TestIONKeysLive: keys typed on the nested compositor's window arrive on the
+// stream while the keyboard is captured, and share-key is accepted.
+func TestIONKeysLive(t *testing.T) {
+	disp := os.Getenv("CROSSPOINTER_ION_DISPLAY")
+	if disp == "" {
+		t.Skip("set CROSSPOINTER_ION_DISPLAY (nested ION on Xvfb)")
+	}
+	b := DetectION()
+	if b == nil {
+		t.Fatal("no ION found")
+	}
+	defer b.Close()
+	xdo := func(args ...string) {
+		c := exec.Command("xdotool", args...)
+		c.Env = append(os.Environ(), "DISPLAY="+disp)
+		if out, err := c.CombinedOutput(); err != nil {
+			t.Fatalf("xdotool %v: %v %s", args, err, out)
+		}
+	}
+	// the nested window needs the X input focus to receive keys
+	loc := exec.Command("xdotool", "getmouselocation", "--shell")
+	loc.Env = append(os.Environ(), "DISPLAY="+disp)
+	out, err := loc.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range strings.Split(string(out), "\n") {
+		if strings.HasPrefix(l, "WINDOW=") {
+			xdo("windowfocus", strings.TrimPrefix(l, "WINDOW="))
+		}
+	}
+	if err := b.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.SetKeyboardGrab(true); err != nil {
+		t.Fatal(err)
+	}
+	xdo("keydown", "a")
+	xdo("keyup", "a")
+	for _, want := range []Event{{Kind: KeyEvent, Key: 30, Down: true}, {Kind: KeyEvent, Key: 30}} {
+		select {
+		case e := <-b.Events():
+			if e != want {
+				t.Fatalf("event %+v, want %+v", e, want)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("no event %+v", want)
+		}
+	}
+	if err := b.SetKeyboardGrab(false); err != nil {
+		t.Fatal(err)
+	}
+	xdo("key", "b")
+	select {
+	case e := <-b.Events():
+		t.Fatalf("event after the release: %+v", e)
+	case <-time.After(300 * time.Millisecond):
+	}
+	// injection goes through the compositor's key path
+	if err := b.Key(30, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Key(30, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Key(0, true); err == nil {
+		t.Fatal("code 0 must be refused")
+	}
+}

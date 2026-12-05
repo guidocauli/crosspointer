@@ -3,7 +3,10 @@
 package input
 
 import (
+	"os"
+	"strings"
 	"testing"
+	"time"
 	"unsafe"
 )
 
@@ -51,4 +54,51 @@ func TestEvdevEstimateClamps(t *testing.T) {
 		t.Fatal("expected an error without monitors")
 	}
 	_ = e
+}
+
+func writeEv(t *testing.T, w *os.File, typ, code uint16, v int32) {
+	t.Helper()
+	ev := inputEvent{Type: typ, Code: code, Value: v}
+	b := (*[1 << 10]byte)(unsafe.Pointer(&ev))[:inputEventSize:inputEventSize]
+	if _, err := w.Write(b); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReadKeysTranslatesEvents(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	got := make(chan Event, 8)
+	go readKeys(r, func(e Event) { got <- e })
+	writeEv(t, w, evKey, 30, 1)      // a down
+	writeEv(t, w, evKey, 30, 2)      // repeat: ignored
+	writeEv(t, w, evKey, btnLeft, 1) // a mouse button on a keyboard: ignored
+	writeEv(t, w, evSyn, synReport, 0)
+	writeEv(t, w, evKey, 30, 0) // a up
+	for i, want := range []Event{{Kind: KeyEvent, Key: 30, Down: true}, {Kind: KeyEvent, Key: 30}} {
+		select {
+		case e := <-got:
+			if e != want {
+				t.Fatalf("event %d = %+v, want %+v", i, e, want)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("event %d: timeout", i)
+		}
+	}
+	select {
+	case e := <-got:
+		t.Fatalf("extra event %+v", e)
+	case <-time.After(50 * time.Millisecond):
+	}
+	r.Close()
+}
+
+func TestKeyboardIsNotAMouse(t *testing.T) {
+	// the virtual keyboard must never be picked up as a keyboard to grab
+	if !strings.HasPrefix(virtualKbName, "crosspointer") {
+		t.Fatal("virtual keyboard name must start with crosspointer so that probe skips it")
+	}
 }

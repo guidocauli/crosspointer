@@ -19,8 +19,12 @@ type ClientOptions struct {
 	SelfID  string
 	Name    string
 	Backend input.Backend
-	Tick    time.Duration
-	Logf    Logf
+	// AcceptKeyboard lets the source type on this computer (keystrokes are
+	// injected while the cursor is here). Off by default: injected keys are a
+	// much stronger power than injected mouse movement.
+	AcceptKeyboard bool
+	Tick           time.Duration
+	Logf           Logf
 	// OnState is called when the connection or cursor ownership changes.
 	OnState func(connected, active bool)
 }
@@ -36,6 +40,7 @@ type Client struct {
 	moves    []moveSample // recent forwarded motion, for the edge push
 	lastEdge time.Time
 	pressed  map[input.Button]bool
+	keysDown map[uint16]bool // keys the source left pressed
 
 	startOnce sync.Once
 	startErr  error
@@ -46,7 +51,7 @@ func NewClient(o ClientOptions) *Client {
 	if o.Tick <= 0 {
 		o.Tick = 4 * time.Millisecond
 	}
-	return &Client{o: o, pressed: map[input.Button]bool{}}
+	return &Client{o: o, pressed: map[input.Button]bool{}, keysDown: map[uint16]bool{}}
 }
 
 // Active reports whether the cursor is currently on this computer, driven by the source.
@@ -71,7 +76,7 @@ func (c *Client) Run(ctx context.Context, nc net.Conn) error {
 		return err
 	}
 	pc := proto.NewConn(nc)
-	hello := proto.Hello{Version: proto.Version, NodeID: c.o.SelfID, Name: c.o.Name, Monitors: mons}
+	hello := proto.Hello{Version: proto.Version, NodeID: c.o.SelfID, Name: c.o.Name, Monitors: mons, Keyboard: c.accepts()}
 	if err := pc.WriteJSON(proto.THello, hello); err != nil {
 		return err
 	}
@@ -171,6 +176,29 @@ func (c *Client) handle(t proto.Type, b []byte) error {
 			return err
 		}
 		return c.o.Backend.Wheel(v[0], v[1])
+	case proto.TKey:
+		code, down, err := proto.ParseKey(b)
+		if err != nil {
+			return err
+		}
+		kb, ok := c.o.Backend.(input.Keyboard)
+		c.mu.Lock()
+		active := c.active
+		c.mu.Unlock()
+		// only while the cursor is here, and only if the user allowed it
+		if !ok || !c.o.AcceptKeyboard || !active {
+			return nil
+		}
+		c.mu.Lock()
+		if down {
+			c.keysDown[code] = true
+		} else {
+			delete(c.keysDown, code)
+		}
+		c.mu.Unlock()
+		if err := kb.Key(code, down); err != nil && err != input.ErrUnsupported {
+			c.o.Logf.F("key %d: %v", code, err)
+		}
 	}
 	return nil
 }
@@ -183,9 +211,19 @@ func (c *Client) releaseAll() {
 		held = append(held, b)
 	}
 	c.pressed = map[input.Button]bool{}
+	var keys []uint16
+	for k := range c.keysDown {
+		keys = append(keys, k)
+	}
+	c.keysDown = map[uint16]bool{}
 	c.mu.Unlock()
 	for _, b := range held {
 		_ = c.o.Backend.Press(b, false)
+	}
+	if kb, ok := c.o.Backend.(input.Keyboard); ok {
+		for _, k := range keys {
+			_ = kb.Key(k, false)
+		}
 	}
 }
 
@@ -303,4 +341,10 @@ func dirVec(d geom.Dir) (int, int) {
 		return 0, -1
 	}
 	return 0, 1
+}
+
+// accepts reports whether keystrokes from the source will be injected here.
+func (c *Client) accepts() bool {
+	_, ok := c.o.Backend.(input.Keyboard)
+	return ok && c.o.AcceptKeyboard
 }
