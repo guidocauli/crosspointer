@@ -384,6 +384,12 @@ func cmdConfig(cfg *app.Config, args []string) {
 // another process (the GUI, "context use") or a network change selects another
 // one, the service restarts in it. pinned disables the switching.
 func serve(ctx context.Context, cx *app.Contexts, pinned, name, role string, logf func(string, ...any)) {
+	inst, err := app.AcquireInstance(app.KindDaemon)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "crosspointerd:", err)
+		os.Exit(3) // the systemd unit does not restart on this code (RestartPreventExitStatus=3)
+	}
+	defer inst.Release()
 	for {
 		dir, err := cx.Dir(name)
 		if err != nil {

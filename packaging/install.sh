@@ -121,6 +121,8 @@ PartOf=graphical-session.target
 ExecStart=$BIN/crosspointerd %i
 Restart=on-failure
 RestartSec=3
+# 3: another CrossPointer (the GUI) already runs on this system; do not insist
+RestartPreventExitStatus=3
 
 [Install]
 WantedBy=graphical-session.target

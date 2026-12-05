@@ -172,7 +172,8 @@ Ci può essere una sola sorgente. Il sorgente rifiuta chi si presenta a sua volt
 
 ## Risoluzione dei problemi
 
-- **Disconnessioni:** il log del client riporta il motivo dato dal sorgente (per esempio "replaced by a newer connection of the same computer": CrossPointer gira due volte su quel computer). Sullo stesso computer può girare una sola copia per configurazione: la GUI e il servizio `crosspointerd@...` insieme non partono, la seconda si ferma con un messaggio. Un errore momentaneo nell'iniettare mouse o tasti non chiude più la sessione.
+- **Una sola copia per sistema:** sullo stesso computer può essere attiva una sola copia di CrossPointer, qualunque sia l'utente, la configurazione o il contesto. La GUI e il servizio `crosspointerd@...` non possono girare insieme: il secondo si ferma dicendo chi è già attivo (il servizio esce con codice 3 e systemd non lo riavvia). Aprire la GUI una seconda volta riporta in primo piano quella già aperta (Linux e macOS).
+- **Disconnessioni:** il log del client riporta il motivo dato dal sorgente (per esempio "replaced by a newer connection of the same computer": due computer con la stessa identità). Un errore momentaneo nell'iniettare mouse o tasti non chiude più la sessione.
 - **Tastiera:** il log del sorgente dice, per ogni client che si collega, se la tastiera lo segue e, se no, perché (opzione spenta sul sorgente o sul client, backend che non può catturare o digitare). Con evdev le tastiere già catturate da altri programmi (keyd, kanata...) vengono saltate e si cattura la loro tastiera virtuale.
 
 ## Log e debug

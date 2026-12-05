@@ -6,6 +6,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -90,6 +91,17 @@ type ui struct {
 }
 
 func main() {
+	inst, err := mdapp.AcquireInstance(mdapp.KindGUI)
+	if err != nil {
+		var ar *mdapp.AlreadyRunning
+		if errors.As(err, &ar) && ar.Kind == mdapp.KindGUI && mdapp.AskShow() {
+			return // the window already open comes to the front
+		}
+		fmt.Fprintln(os.Stderr, "crosspointer:", err)
+		showFatal(err)
+		os.Exit(1)
+	}
+	defer inst.Release()
 	root, err := mdapp.Dir()
 	if err != nil {
 		panic(err)
@@ -148,6 +160,7 @@ func main() {
 	w.Resize(fyne.NewSize(860, 600))
 	w.SetOnClosed(func() { u.closeQuit(); u.stop() })
 	hasTray := u.setupTray()
+	inst.OnShow(u.showWindow)
 	firstRun := false
 	if tr, err := secure.LoadTrust(dir); err == nil && len(tr.List()) == 0 {
 		firstRun = true
@@ -825,4 +838,16 @@ func (u *ui) refreshAddTab() {
 		u.addArea.Objects = []fyne.CanvasObject{u.pairHelpCli, u.pairCliRow, u.pairStatus}
 	}
 	u.addArea.Refresh()
+}
+
+// showFatal shows an error in a window of its own and waits for it to be closed
+// (the program has not started: there is no main window yet).
+func showFatal(err error) {
+	a := fyneapp.NewWithID("io.github.guidocauli.crosspointer.error")
+	w := a.NewWindow("CrossPointer")
+	msg := widget.NewLabel(err.Error())
+	msg.Wrapping = fyne.TextWrapWord
+	w.SetContent(container.NewBorder(nil, container.NewCenter(widget.NewButton("Chiudi", a.Quit)), nil, nil, msg))
+	w.Resize(fyne.NewSize(520, 180))
+	w.ShowAndRun()
 }

@@ -14,7 +14,7 @@ import (
 // environment (Wine aborts on some glibc tunables set by sandboxes).
 func wineCmd(ctx context.Context, exe, prefix, display, stdin string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, "wine", append([]string{exe}, args...)...)
-	cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + os.Getenv("HOME"), "WINEPREFIX=" + prefix, "DISPLAY=:" + display, "WINEDEBUG=-all", "CROSSPOINTER_DEBUG=1"}
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + os.Getenv("HOME"), "WINEPREFIX=" + prefix, "DISPLAY=:" + display, "WINEDEBUG=-all", "CROSSPOINTER_DEBUG=1", "CROSSPOINTER_INSTANCE=-"}
 	cmd.Stdin = strings.NewReader(stdin)
 	return cmd
 }
