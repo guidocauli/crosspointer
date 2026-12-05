@@ -40,6 +40,7 @@ func TestIONSourceKeyboard(t *testing.T) {
 	run(t, bin, dirC, "92", "", "config", "set", "pair_port", "24831")
 	run(t, bin, dirC, "92", "", "config", "set", "source_addr", "127.0.0.1") // the port comes from the configuration
 
+	run(t, bin, dirS, "", "", "config", "set", "role", "source")
 	listen := exec.Command(bin, "-config", dirS, "pair", "listen")
 	listen.Stdin = strings.NewReader("y\n")
 	var lout syncBuf

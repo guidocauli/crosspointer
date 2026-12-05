@@ -52,8 +52,8 @@ type Client struct {
 	injErr   bool            // a mouse injection error was already logged for this visit
 	nc       net.Conn        // current connection (for write deadlines)
 
-	startOnce sync.Once
-	startErr  error
+	startMu sync.Mutex
+	started bool
 
 	inj injector // injection runs here, off the network reader
 }
@@ -81,19 +81,8 @@ func (c *Client) Run(ctx context.Context, nc net.Conn) error {
 			return err
 		}
 	}
-	// the backend is started once: a Client reconnects many times
-	c.startOnce.Do(func() {
-		c.startErr = c.o.Backend.Start()
-		if c.startErr == nil && c.o.AcceptKeyboard {
-			if pr, ok := c.o.Backend.(input.KeyboardProber); ok {
-				if err := pr.ProbeKeyboard(); err != nil {
-					c.o.Logf.F("keyboard: cannot type here: %v", err)
-				}
-			}
-		}
-	})
-	if c.startErr != nil {
-		return c.startErr
+	if err := c.Prepare(); err != nil {
+		return &LocalError{err}
 	}
 	mons, err := c.o.Backend.Monitors()
 	if err != nil {
@@ -482,4 +471,34 @@ func (c *Client) injected(what string, err error) {
 	if first {
 		c.o.Logf.F("%s: %v (the session goes on)", what, err)
 	}
+}
+
+// LocalError is a problem of this computer (its input backend), not of the link:
+// reconnecting does not help until it is fixed.
+type LocalError struct{ Err error }
+
+func (e *LocalError) Error() string { return e.Err.Error() }
+func (e *LocalError) Unwrap() error { return e.Err }
+
+// Prepare starts the input backend, once it works: a failure (missing
+// permissions, compositor not ready...) is tried again at the next call, so
+// fixing it does not need a restart. Call it before connecting.
+func (c *Client) Prepare() error {
+	c.startMu.Lock()
+	defer c.startMu.Unlock()
+	if c.started {
+		return nil
+	}
+	if err := c.o.Backend.Start(); err != nil {
+		return err
+	}
+	c.started = true
+	if c.o.AcceptKeyboard {
+		if pr, ok := c.o.Backend.(input.KeyboardProber); ok {
+			if err := pr.ProbeKeyboard(); err != nil {
+				c.o.Logf.F("keyboard: cannot type here: %v", err)
+			}
+		}
+	}
+	return nil
 }

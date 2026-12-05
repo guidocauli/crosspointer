@@ -34,6 +34,7 @@ func TestIONClient(t *testing.T) {
 	run(t, bin, dirC, "", "", "config", "set", "backend", "ion")
 	run(t, bin, dirC, "", "", "config", "set", "source_addr", "127.0.0.1:24810")
 
+	run(t, bin, dirS, "", "", "config", "set", "role", "source")
 	listen := exec.Command(bin, "-config", dirS, "pair", "listen")
 	listen.Env = append(os.Environ(), "DISPLAY=:95", "WAYLAND_DISPLAY=")
 	listen.Stdin = strings.NewReader("y\n")

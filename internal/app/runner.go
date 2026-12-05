@@ -118,7 +118,26 @@ func runClient(ctx context.Context, cfg *Config, cb Callbacks, rt *Runtime, id *
 		started(rt)
 	}
 	wait := time.Second
+	lastLocal := ""
 	for ctx.Err() == nil {
+		// this computer first: without a working input backend there is no
+		// point in connecting (the source would see us come and go every second)
+		if err := cli.Prepare(); err != nil {
+			if msg := err.Error(); msg != lastLocal {
+				lastLocal = msg
+				cb.Logf.F("cannot inject input on this computer: %v (trying again every 5 s; nothing else to do once it is fixed)", err)
+			}
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-time.After(5 * time.Second):
+			}
+			continue
+		}
+		if lastLocal != "" {
+			cb.Logf.F("input backend ready")
+			lastLocal = ""
+		}
 		d := secure.TLSDialer(5*time.Second, id.TLSConfig(trust))
 		addr, err := cfg.SourceDial()
 		if err != nil {

@@ -68,3 +68,28 @@ func TestSlowBackendDoesNotLag(t *testing.T) {
 		t.Fatalf("the cursor lags %v behind the mouse", lag)
 	}
 }
+
+// denied fails to start until it is allowed (permissions fixed while running).
+type denied struct {
+	*input.Fake
+	ok *bool
+}
+
+func (d denied) Start() error {
+	if !*d.ok {
+		return errors.New("open /dev/uinput: permission denied")
+	}
+	return d.Fake.Start()
+}
+
+func TestBackendStartIsRetried(t *testing.T) {
+	ok := false
+	c := NewClient(ClientOptions{SelfID: "c", Name: "c", Backend: denied{input.NewFake(), &ok}})
+	if c.Prepare() == nil {
+		t.Fatal("start should fail")
+	}
+	ok = true // the user fixes the permissions: no restart needed
+	if err := c.Prepare(); err != nil {
+		t.Fatalf("not retried: %v", err)
+	}
+}

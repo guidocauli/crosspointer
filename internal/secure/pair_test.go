@@ -2,6 +2,7 @@ package secure
 
 import (
 	"context"
+	"crypto/tls"
 	"net"
 	"testing"
 	"time"
@@ -67,5 +68,51 @@ func TestPairListenSurvivesProbes(t *testing.T) {
 	}
 	if !ta.Has(b.Fingerprint) || !tb.Has(a.Fingerprint) {
 		t.Fatal("not trusted on both sides")
+	}
+}
+
+// pairRoles runs the pairing dialogue between two sides with the given roles.
+func pairRoles(t *testing.T, roleA, roleB string) (errA, errB error, ta, tb *Trust, asked *int32) {
+	a, _ := LoadOrCreate(t.TempDir(), "a")
+	b, _ := LoadOrCreate(t.TempDir(), "b")
+	ta, _ = LoadTrust(t.TempDir())
+	tb, _ = LoadTrust(t.TempDir())
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	acc := make(chan net.Conn, 1)
+	go func() { c, _ := l.Accept(); acc <- c }()
+	cb, err := net.Dial("tcp", l.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca := <-acc
+	var n int32
+	yes := func(code, fp string) bool { n++; return true }
+	done := make(chan error, 1)
+	go func() {
+		_, err := pairOver(tls.Server(ca, a.TLSConfig(nil)), a, ta, "A", roleA, yes)
+		done <- err
+	}()
+	_, errB = pairOver(tls.Client(cb, b.TLSConfig(nil)), b, tb, "B", roleB, yes)
+	errA = <-done
+	return errA, errB, ta, tb, &n
+}
+
+func TestOnlyTheSourceAdmits(t *testing.T) {
+	if ea, eb, ta, tb, _ := pairRoles(t, PairSource, PairClient); ea != nil || eb != nil || len(ta.List()) != 1 || len(tb.List()) != 1 {
+		t.Fatalf("source+client must pair: %v %v", ea, eb)
+	}
+	for _, c := range [][2]string{{PairClient, PairClient}, {PairSource, PairSource}} {
+		ea, eb, ta, tb, asked := pairRoles(t, c[0], c[1])
+		if ea == nil || eb == nil {
+			t.Fatalf("%v must be refused: %v %v", c, ea, eb)
+		}
+		if len(ta.List())+len(tb.List()) != 0 || *asked != 0 {
+			t.Fatalf("%v: nobody may be trusted nor asked for the code", c)
+		}
+		t.Logf("%v: %v / %v", c, ea, eb)
 	}
 }

@@ -1,5 +1,9 @@
 # CrossPointer (Guido Cauli <guido.cauli@gmail.com>)
-# Lets members of the "input" group create the virtual mouse used to inject
-# events on Linux/Wayland. Install to /etc/udev/rules.d/ and run:
-#   sudo udevadm control --reload && sudo udevadm trigger
-KERNEL=="uinput", SUBSYSTEM=="misc", GROUP="input", MODE="0660", OPTIONS+="static_node=uinput"
+# Access to /dev/uinput, used on Linux/Wayland (evdev backend) to create the
+# virtual mouse and keyboard that type on a client: the user of the active
+# session gets it at once (uaccess), members of the "input" group always.
+# Install to /etc/udev/rules.d/, load the module and apply:
+#   echo uinput | sudo tee /etc/modules-load.d/crosspointer.conf
+#   sudo modprobe uinput
+#   sudo udevadm control --reload && sudo udevadm trigger --subsystem-match=misc --sysname-match=uinput
+KERNEL=="uinput", SUBSYSTEM=="misc", GROUP="input", MODE="0660", TAG+="uaccess", OPTIONS+="static_node=uinput"

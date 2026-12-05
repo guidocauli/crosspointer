@@ -62,6 +62,7 @@ func (u *ui) applyConfig() {
 	u.sourceAddr.SetText(hostOf(c.SourceAddr))
 	u.sourcePort.SetText(mdapp.PortOf(c.SourceAddr, defConnPort))
 	u.pairPort.SetText(mdapp.PortOf(c.PairAddr, defPairPort))
+	u.pairListenPort.SetText(mdapp.PortOf(c.PairAddr, defPairPort))
 	u.backend.SetSelected(c.Backend)
 	u.screen.SetText(c.Screen)
 	u.keyboard.SetChecked(c.Keyboard)

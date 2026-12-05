@@ -52,35 +52,41 @@ type ui struct {
 	rt     *mdapp.Runtime
 	log    []string
 
-	role       *widget.RadioGroup
-	name       *widget.Entry
-	listen     *widget.Entry
-	sourceAddr *widget.Entry // host of the source
-	sourcePort *widget.Entry
-	pairPort   *widget.Entry
-	form       *widget.Form
-	checkBtn   *widget.Button
-	backend    *widget.Select
-	keyboard   *widget.Check
-	optMin     *widget.Check
-	optAuto    *widget.Check
-	optNotify  *widget.Check
-	optDebug   *widget.Check
-	screen     *widget.Entry
-	startBtn   *widget.Button
-	status     *widget.Label
-	peers      *selText
-	logBox     *selText
-	lv         *layoutView
-	layoutNote *widget.Label
-	pairAddr   *widget.Entry
-	pairStatus *selText
-	trustList  *widget.List
-	hosts      []mdapp.HostView
-	selfInfo   *selText
-	reachLabel *selText
-	selfNet    *selText
-	pairReach  *selText
+	role                     *widget.RadioGroup
+	name                     *widget.Entry
+	listen                   *widget.Entry
+	sourceAddr               *widget.Entry // host of the source
+	sourcePort               *widget.Entry
+	pairPort                 *widget.Entry
+	addArea                  *fyne.Container
+	listenBtn                *widget.Button
+	connectBtn               *widget.Button
+	pairHelpSrc, pairHelpCli *widget.Label
+	pairCliRow               *fyne.Container
+	pairListenPort           *widget.Entry
+	form                     *widget.Form
+	checkBtn                 *widget.Button
+	backend                  *widget.Select
+	keyboard                 *widget.Check
+	optMin                   *widget.Check
+	optAuto                  *widget.Check
+	optNotify                *widget.Check
+	optDebug                 *widget.Check
+	screen                   *widget.Entry
+	startBtn                 *widget.Button
+	status                   *widget.Label
+	peers                    *selText
+	logBox                   *selText
+	lv                       *layoutView
+	layoutNote               *widget.Label
+	pairAddr                 *widget.Entry
+	pairStatus               *selText
+	trustList                *widget.List
+	hosts                    []mdapp.HostView
+	selfInfo                 *selText
+	reachLabel               *selText
+	selfNet                  *selText
+	pairReach                *selText
 }
 
 func main() {
@@ -230,7 +236,7 @@ func (u *ui) build() fyne.CanvasObject {
 		d.Resize(fyne.NewSize(560, advanced.MinSize().Height+90))
 		d.Show()
 	})
-	guideText := "1. Scheda «Computer», «Aggiungi un computer»: associa i computer (uno «Attende», l'altro «Associa»).\n" +
+	guideText := "1. Scheda «Computer», «Aggiungi un computer»: associa i computer (la sorgente «Accetta un nuovo client», il client «Chiede l'ingresso»).\n" +
 		"2. Sul computer con il mouse scegli «Sorgente» e premi «Avvia».\n" +
 		"3. Sugli altri scegli «Client», scrivi l'indirizzo della sorgente e premi «Avvia».\n" +
 		"4. Scheda «Disposizione»: trascina i computer come sono sulla scrivania."
@@ -484,15 +490,21 @@ func (u *ui) buildPairTab() fyne.CanvasObject {
 	u.showSelfNet()
 
 	// enrollment
-	listenBtn := widget.NewButton("Attendi un altro computer", func() { u.pair(true) })
-	connectBtn := widget.NewButton("Associa con il computer indicato", func() { u.pair(false) })
-	helpText := ("Per aggiungere un computer:\n" +
-		"1. Sul primo computer premi «Attendi un altro computer»: compare l'indirizzo da usare.\n" +
-		"2. Sul secondo scrivi quell'indirizzo qui sotto e premi «Associa».\n" +
+	u.listenBtn = widget.NewButton("Accetta un nuovo client", func() { u.pair(true) })
+	u.listenBtn.Importance = widget.HighImportance
+	u.connectBtn = widget.NewButton("Chiedi l'ingresso alla sorgente", func() { u.pair(false) })
+	u.connectBtn.Importance = widget.HighImportance
+	u.pairHelpSrc = widget.NewLabel("Solo la sorgente ammette nuovi computer nel gruppo.\n" +
+		"1. Premi «Accetta un nuovo client»: compare l'indirizzo di questo computer.\n" +
+		"2. Sul client, scheda «Computer» › «Aggiungi un computer», scrivi quell'indirizzo e premi «Chiedi l'ingresso alla sorgente».\n" +
 		"3. Su entrambi compare un codice: se è lo stesso, conferma.\n" +
 		"La porta di associazione (24801 se non la cambi) dev'essere raggiungibile (firewall).")
-	help := widget.NewLabel(helpText)
-	help.Wrapping = fyne.TextWrapWord
+	u.pairHelpSrc.Wrapping = fyne.TextWrapWord
+	u.pairHelpCli = widget.NewLabel("Solo la sorgente ammette nuovi computer nel gruppo.\n" +
+		"1. Sulla sorgente premi «Accetta un nuovo client».\n" +
+		"2. Qui scrivi l'indirizzo della sorgente e premi «Chiedi l'ingresso alla sorgente».\n" +
+		"3. Su entrambi compare un codice: se è lo stesso, conferma.")
+	u.pairHelpCli.Wrapping = fyne.TextWrapWord
 	u.pairReach = newSelText()
 	reachBtn := widget.NewButton("Verifica raggiungibilità", func() {
 		a, err := joinAddr(u.pairAddr, u.pairPort)
@@ -502,7 +514,11 @@ func (u *ui) buildPairTab() fyne.CanvasObject {
 		}
 		u.checkReach(a, defPairPort, u.pairReach)
 	})
-	addBox := container.NewVBox(help, listenBtn, widget.NewSeparator(), hostPortRow(u.pairAddr, u.pairPort), container.NewHBox(connectBtn, reachBtn), u.pairReach, u.pairStatus)
+	u.pairListenPort = newPortEntry(mdapp.PortOf(u.cfg.PairAddr, defPairPort))
+	u.pairCliRow = container.NewVBox(hostPortRow(u.pairAddr, u.pairPort), container.NewHBox(u.connectBtn, reachBtn), u.pairReach)
+	u.addArea = container.NewVBox()
+	u.refreshAddTab()
+	addBox := u.addArea
 
 	u.trustList = widget.NewList(
 		func() int { return len(u.hosts) },
@@ -627,7 +643,7 @@ func (u *ui) reloadTrust() {
 func (u *ui) pair(listen bool) {
 	var addr string
 	if listen {
-		l, err := listenAddr(u.cfg.PairAddr, u.pairPort.Text)
+		l, err := listenAddr(u.cfg.PairAddr, u.pairListenPort.Text)
 		if err != nil {
 			dialog.ShowError(err, u.win)
 			return
@@ -636,7 +652,7 @@ func (u *ui) pair(listen bool) {
 	} else {
 		a, err := joinAddr(u.pairAddr, u.pairPort)
 		if err != nil {
-			dialog.ShowInformation("Associazione", "Indirizzo del computer in attesa: "+err.Error(), u.win)
+			dialog.ShowInformation("Associazione", "Indirizzo della sorgente: "+err.Error(), u.win)
 			return
 		}
 		addr = a
@@ -658,9 +674,9 @@ func (u *ui) pair(listen bool) {
 		for _, ip := range mdapp.LocalIPs() {
 			ips = append(ips, ip+":"+mdapp.PortOf(u.cfg.PairAddr, "24801"))
 		}
-		u.pairStatus.SetText("In attesa dell'altro computer. Sull'altro computer scrivi uno di questi indirizzi: " + strings.Join(ips, "  oppure  "))
+		u.pairStatus.SetText("In attesa di un client. Sul client scrivi uno di questi indirizzi: " + strings.Join(ips, "  oppure  "))
 	} else {
-		u.pairStatus.SetText("Connessione a " + addr + " ...")
+		u.pairStatus.SetText("Connessione alla sorgente " + addr + " ...")
 	}
 	confirm := func(code, fp string) bool {
 		ans := make(chan bool, 1)
@@ -789,8 +805,24 @@ func (u *ui) roleChanged() {
 	items = append(items, widget.NewFormItem("Tastiera", u.keyboard))
 	u.form.Items = items
 	u.form.Refresh()
+	u.refreshAddTab()
 	u.keyboardLabel()
 	if u.reachLabel != nil {
 		u.reachLabel.SetText("")
 	}
+}
+
+// refreshAddTab shows the pairing action of the chosen role: the source admits
+// clients, a client asks the source to admit it.
+func (u *ui) refreshAddTab() {
+	if u.addArea == nil {
+		return
+	}
+	if strings.HasPrefix(u.role.Selected, "Sorgente") {
+		u.addArea.Objects = []fyne.CanvasObject{u.pairHelpSrc,
+			container.NewHBox(u.listenBtn, widget.NewLabel("porta"), fixedWidth(u.pairListenPort, 90)), u.pairStatus}
+	} else {
+		u.addArea.Objects = []fyne.CanvasObject{u.pairHelpCli, u.pairCliRow, u.pairStatus}
+	}
+	u.addArea.Refresh()
 }

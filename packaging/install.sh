@@ -45,6 +45,7 @@ if [ "$UNINSTALL" -eq 1 ]; then
 	rm -f "$D$BIN/crosspointerd" "$D$BIN/crosspointer" "$D$APPS/crosspointer.desktop" "$UNITDIR/crosspointerd@.service"
 	if [ -f "$UDEVFILE" ]; then
 		sudo_if_needed rm -f "$UDEVFILE"
+		sudo_if_needed rm -f "${DESTDIR:-}/etc/modules-load.d/crosspointer.conf"
 		[ -z "$D" ] && sudo_if_needed udevadm control --reload 2>/dev/null || true
 	fi
 	command -v systemctl >/dev/null && [ -z "$D" ] && systemctl --user daemon-reload 2>/dev/null || true
@@ -106,14 +107,22 @@ UNIT
 fi
 
 if [ "$UDEV" -eq 1 ] && [ -f "$SRC/packaging/70-crosspointer.rules" ]; then
-	say "installing the udev rule (access to /dev/uinput and the mouse for the 'input' group)"
+	say "installing the udev rule and loading uinput (virtual mouse and keyboard on Wayland)"
 	sudo_if_needed install -D -m 0644 "$SRC/packaging/70-crosspointer.rules" "$UDEVFILE"
+	# uinput is a module on most distributions: load it now and at every boot
+	echo uinput | sudo_if_needed install -D -m 0644 /dev/stdin "${DESTDIR:-}/etc/modules-load.d/crosspointer.conf"
 	if [ -z "$D" ]; then
+		sudo_if_needed modprobe uinput 2>/dev/null || true
 		sudo_if_needed udevadm control --reload 2>/dev/null || true
-		sudo_if_needed udevadm trigger 2>/dev/null || true
+		sudo_if_needed udevadm trigger --subsystem-match=misc --sysname-match=uinput 2>/dev/null || true
+		sudo_if_needed udevadm trigger --subsystem-match=input 2>/dev/null || true
+		sudo_if_needed udevadm settle 2>/dev/null || true
+		if [ "$(id -u)" -ne 0 ] && [ -e /dev/uinput ] && ! [ -w /dev/uinput ]; then
+			say "WARNING: /dev/uinput is still not writable: log out and in again (or: sudo usermod -aG input $USER)"
+		fi
 	fi
 	if [ -z "$D" ] && [ "$(id -u)" -ne 0 ] && ! id -nG | tr ' ' '\n' | grep -qx input; then
-		say "add yourself to the input group and log in again:  sudo usermod -aG input $USER"
+		say "a source using the evdev backend (Niri, Hyprland, Sway...) also reads the mouse and the keyboard: sudo usermod -aG input $USER, then log in again"
 	fi
 fi
 

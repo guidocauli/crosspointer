@@ -200,3 +200,20 @@ func TestDefaultPorts(t *testing.T) {
 		t.Fatal("bad port accepted")
 	}
 }
+
+func TestKeyboardSharedByDefault(t *testing.T) {
+	d := t.TempDir()
+	c, _ := LoadConfig(d)
+	if !c.Keyboard {
+		t.Fatal("a new configuration must share the keyboard")
+	}
+	_ = os.WriteFile(filepath.Join(d, "config.json"), []byte(`{"role":"client","name":"old"}`), 0o600)
+	if c, _ = LoadConfig(d); !c.Keyboard {
+		t.Fatal("an older configuration without the field must share it too")
+	}
+	c.Keyboard = false
+	_ = c.Save()
+	if c, _ = LoadConfig(d); c.Keyboard {
+		t.Fatal("an explicit off must stay off")
+	}
+}

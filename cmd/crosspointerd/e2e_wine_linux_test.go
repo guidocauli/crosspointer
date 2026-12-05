@@ -63,6 +63,7 @@ func TestWineClient(t *testing.T) {
 	wrun("", "config", "set", "name", "win-pc")
 	wrun("", "config", "set", "source_addr", "127.0.0.1:24810")
 
+	run(t, bin, dirS, "", "", "config", "set", "role", "source")
 	listen := exec.Command(bin, "-config", dirS, "pair", "listen")
 	listen.Env = append(os.Environ(), "DISPLAY=:95", "WAYLAND_DISPLAY=")
 	listen.Stdin = strings.NewReader("y\n")
@@ -174,6 +175,7 @@ func TestWineSource(t *testing.T) {
 	run(t, bin, dirC, "96", "", "config", "set", "name", "linux-client")
 	run(t, bin, dirC, "96", "", "config", "set", "source_addr", "127.0.0.1:24810")
 
+	wrun("", "config", "set", "role", "source")
 	listen := wineCmd(ctx, exe, prefix, "93", "y\n", "-config", zS, "pair", "listen")
 	var lout syncBuf
 	listen.Stdout, listen.Stderr = &lout, &lout

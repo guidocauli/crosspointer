@@ -55,19 +55,21 @@ Installazione rapida su Linux: `packaging/install.sh` compila e installa demone,
 
 1. **Ruolo e nome**: Sorgente (ha il mouse) o Client.
 2. **Controlli**: rete, porte libere (Sorgente), schermi, sistema di input (permessi, compositore compatibile). Ogni problema è spiegato con il rimedio; le impostazioni avanzate permettono di scegliere il backend o la dimensione dello schermo.
-3. **Associazione**: la Sorgente attende («Attendi un computer»), il Client scrive l'indirizzo IP e preme «Associa»; su entrambi compare lo stesso codice da confermare. Prima dell'associazione il Client verifica che la Sorgente sia raggiungibile e spiega se manca l'ascolto o c'è un firewall.
+3. **Associazione**: solo la Sorgente ammette nuovi computer nel gruppo. La Sorgente attende («Attendi un computer»), il Client scrive l'indirizzo IP e preme «Associa»; su entrambi compare lo stesso codice da confermare. Prima dell'associazione il Client verifica che la Sorgente sia raggiungibile e spiega se manca l'ascolto o c'è un firewall.
 4. **Avvio e verifica**: il programma parte e conferma il collegamento; se il Client non si collega entro 20 secondi spiega perché (sorgente non avviata, firewall, associazione rifiutata).
 
 Il testo dell'interfaccia e il registro sono selezionabili e copiabili («Copia log»).
 
 Rete: servono due porte TCP raggiungibili sull'altro computer, 24801 (associazione, solo mentre si associa) e 24800 (collegamento, sulla sorgente). `crosspointerd id` (o `crosspointer id`) mostra indirizzi, porte e impronta; `crosspointerd check HOST[:PORT]` e il pulsante «Verifica» dell'interfaccia distinguono «nessun programma in ascolto» da «bloccato dal firewall / indirizzo sbagliato».
 
-Permessi Linux per evdev/uinput:
+Permessi Linux per evdev/uinput (li imposta `install.sh`). Un **client** con backend evdev (Niri, Hyprland, Sway...) ha bisogno solo di `/dev/uinput`: la regola udev lo concede all'utente della sessione attiva, senza gruppi né nuovo login. Una **sorgente** evdev legge anche mouse e tastiera, quindi serve il gruppo `input`.
 
 ```sh
-sudo usermod -aG input $USER                       # poi nuovo login
 sudo cp packaging/70-crosspointer.rules /etc/udev/rules.d/
-sudo udevadm control --reload && sudo udevadm trigger
+echo uinput | sudo tee /etc/modules-load.d/crosspointer.conf   # modulo a ogni avvio
+sudo modprobe uinput
+sudo udevadm control --reload && sudo udevadm trigger --subsystem-match=misc --sysname-match=uinput
+sudo usermod -aG input $USER                                     # solo per una sorgente evdev, poi nuovo login
 ```
 
 Leggere `/dev/input` equivale a poter registrare ciò che si digita: l'accesso
@@ -97,7 +99,8 @@ Dipendenze di sviluppo della GUI su Linux:
 Sul computer con il mouse (sorgente):
 
 ```sh
-crosspointerd pair listen          # mostra il codice, conferma con "y" se coincide
+crosspointerd config set role source
+crosspointerd pair listen          # ammette un client: mostra il codice, conferma con "y" se coincide
 crosspointerd source
 ```
 
@@ -131,10 +134,10 @@ Porte: 24800/tcp (sessione) e 24801/tcp (solo durante l'associazione). Basta scr
 
 ## Tastiera condivisa
 
-La tastiera del sorgente segue il mouse: i tasti vanno al computer in cui si trova il puntatore. Va attivata su **entrambi** i lati: sul sorgente ("condividi la tastiera") e su ogni client ("accetta la tastiera").
+La tastiera del sorgente segue il mouse: i tasti vanno al computer in cui si trova il puntatore. È attiva di default su tutti i computer; si spegne sul sorgente ("condividi la tastiera") o su un singolo client ("accetta la tastiera").
 
 - Interfaccia grafica: casella "Tastiera" nella pagina dei controlli.
-- Da terminale: `crosspointerd config set keyboard on` (oppure `off`); `crosspointerd id` mostra lo stato.
+- Da terminale: `crosspointerd config set keyboard off` (oppure `on`); `crosspointerd id` mostra lo stato.
 - Uscita di emergenza: **Ctrl sinistro + Alt sinistro + Bloc Scorr** sul sorgente rilascia subito mouse e tastiera.
 - GNOME/KDE (portal): il consenso del desktop include la tastiera. macOS: serve anche il permesso Monitoraggio input.
 - ION: serve la patch aggiornata (`ion-condivisione-mouse.patch`, comandi `share-keys` e `share-key`).
@@ -162,6 +165,8 @@ Un contesto è uno scenario di rete a sé: ha la propria configurazione (ruolo, 
 - Il cursore non finisce mai su un computer scollegato; se lo scollegamento avviene mentre il cursore è lì, il mouse e la tastiera tornano subito al sorgente.
 
 ## Una sola sorgente
+
+Solo la sorgente ammette nuovi computer nel gruppo: «Accetta un nuovo client» (CLI `pair listen`) esiste solo sulla sorgente, e un client può solo chiedere l'ingresso («Chiedi l'ingresso alla sorgente», CLI `pair connect`). L'associazione scambia i ruoli prima di mostrare il codice e rifiuta due client fra loro o due sorgenti: un client non può aggiungere altri computer al gruppo.
 
 Ci può essere una sola sorgente. Il sorgente rifiuta chi si presenta a sua volta come sorgente, e un client rifiuta chi risponde come client. Inoltre il client si lega alla prima sorgente con cui si collega (identità, non solo indirizzo): se all'indirizzo configurato risponde un altro computer, la connessione è rifiutata con un messaggio esplicito. Cambiando `source_addr` il client si rilega alla nuova sorgente.
 

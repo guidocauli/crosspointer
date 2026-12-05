@@ -47,6 +47,7 @@ func TestEndToEndKeyboard(t *testing.T) {
 	run(t, bin, dirC, "94", "", "config", "set", "source_addr", "127.0.0.1:24820")
 	run(t, bin, dirC, "94", "", "config", "set", "keyboard", "on")
 
+	run(t, bin, dirS, "", "", "config", "set", "role", "source")
 	listen := exec.Command(bin, "-config", dirS, "pair", "listen")
 	listen.Env = append(os.Environ(), "DISPLAY=:93", "WAYLAND_DISPLAY=")
 	listen.Stdin = strings.NewReader("y\n")

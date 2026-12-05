@@ -46,8 +46,8 @@ type Config struct {
 	Backend    string `json:"backend"`     // auto, x11, evdev, ion
 	Screen     string `json:"screen"`      // WxH override for compositors without monitor info
 	// Keyboard: a source shares its keyboard with the computer that has the
-	// cursor; a client accepts the source's keystrokes. Off by default.
-	Keyboard bool `json:"keyboard,omitempty"`
+	// cursor; a client accepts the source's keystrokes. On by default.
+	Keyboard bool `json:"keyboard"`
 	// Front end: start hidden in the tray, begin sharing at once, desktop notifications.
 	StartMinimized bool `json:"start_minimized,omitempty"`
 	AutoRun        bool `json:"auto_run,omitempty"`
@@ -92,6 +92,14 @@ func LoadConfig(dir string) (*Config, error) {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
+	// the keyboard is shared by default: only an explicit "keyboard": false turns it off
+	var keys struct {
+		Keyboard *bool `json:"keyboard"`
+	}
+	if b != nil {
+		_ = json.Unmarshal(b, &keys)
+	}
+	c.Keyboard = keys.Keyboard == nil || *keys.Keyboard
 	if c.NodeID == "" {
 		r := make([]byte, 6)
 		_, _ = rand.Read(r)

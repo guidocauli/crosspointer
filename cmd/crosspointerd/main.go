@@ -27,8 +27,8 @@ Usage: crosspointerd [-config DIR] [-context NAME] [-debug] COMMAND
 Commands:
   crosspointerd source                       run as the computer that owns the mouse
   crosspointerd client                       run as a computer that receives the cursor
-  crosspointerd pair listen                  wait for another computer to pair with this one
-  crosspointerd pair connect HOST[:PORT]     pair with a computer that is waiting
+  crosspointerd pair listen                  on the source: admit a new client into the group
+  crosspointerd pair connect HOST[:PORT]     on a client: ask the source to admit this computer
   crosspointerd id                           show this computer's name, addresses and fingerprint
   crosspointerd check HOST[:PORT]            test whether another computer can be reached
   crosspointerd context list|current         contexts: independent network scenarios (own identity, computers, layout)
@@ -239,7 +239,10 @@ func cmdPair(ctx context.Context, cfg *app.Config, args []string) {
 	var name string
 	switch args[0] {
 	case "listen":
-		fmt.Printf("waiting for pairing on %s ...\n", cfg.PairAddr)
+		if cfg.Role != app.RoleSource {
+			fatal(fmt.Errorf("only the source admits new computers: this one is a %s; run 'crosspointerd pair connect SOURCE_IP' here, or make it the source with 'crosspointerd config set role source'", cfg.Role))
+		}
+		fmt.Printf("waiting for a client on %s ...\n", cfg.PairAddr)
 		for _, ip := range app.LocalIPs() {
 			if cfg.PairPort() == app.DefaultPairPort {
 				fmt.Printf("  on the other computer run:  crosspointerd pair connect %s\n", ip)
@@ -249,6 +252,9 @@ func cmdPair(ctx context.Context, cfg *app.Config, args []string) {
 		}
 		name, err = secure.PairListen(ctx, cfg.PairAddr, id, tr, cfg.Name, confirm)
 	case "connect":
+		if cfg.Role == app.RoleSource {
+			fatal(fmt.Errorf("this computer is the source: it admits the clients with 'crosspointerd pair listen', it does not join other computers"))
+		}
 		if len(args) != 2 {
 			fmt.Fprint(os.Stderr, usage)
 			os.Exit(2)
