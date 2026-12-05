@@ -48,7 +48,7 @@ uinput_diagnose() {
 	if [ "$grp" != input ] || [ "$mode" != 660 ]; then
 		say "  the udev rule was not applied to the device (expected group input, mode 660):"
 		say "    check: udevadm test /sys/devices/virtual/misc/uinput 2>&1 | grep -iE 'crosspointer|GROUP|MODE'"
-		say "    then:  sudo udevadm trigger --action=add --subsystem-match=misc --sysname-match=uinput"
+		say "    and that /etc/udev/rules.d/70-crosspointer.rules exists"
 	elif id -nG | tr ' ' '\n' | grep -qx input; then
 		say "  the device is fine and this session has the input group: is something else (an ACL) denying it?  getfacl /dev/uinput"
 	elif getent group input | cut -d: -f4 | tr ',' '\n' | grep -qx "$USER"; then
@@ -135,9 +135,16 @@ if [ "$UDEV" -eq 1 ] && [ -f "$SRC/packaging/70-crosspointer.rules" ]; then
 	if [ -z "$D" ]; then
 		sudo_if_needed modprobe uinput 2>/dev/null || true
 		sudo_if_needed udevadm control --reload 2>/dev/null || true
-		sudo_if_needed udevadm trigger --subsystem-match=misc --sysname-match=uinput 2>/dev/null || true
+		# "add" (not the default "change") so the GROUP/MODE of the rule are applied to
+		# a /dev/uinput that already exists
+		sudo_if_needed udevadm trigger --action=add --subsystem-match=misc --sysname-match=uinput 2>/dev/null || true
 		sudo_if_needed udevadm trigger --subsystem-match=input 2>/dev/null || true
 		sudo_if_needed udevadm settle 2>/dev/null || true
+		# if udev still left it alone, set it now (the rule keeps it right at every boot)
+		if [ -e /dev/uinput ] && { [ "$(stat -c %G /dev/uinput)" != input ] || [ "$(stat -c %a /dev/uinput)" != 660 ]; }; then
+			sudo_if_needed chgrp input /dev/uinput 2>/dev/null || true
+			sudo_if_needed chmod 660 /dev/uinput 2>/dev/null || true
+		fi
 		if [ "$(id -u)" -ne 0 ] && [ -e /dev/uinput ] && ! [ -w /dev/uinput ]; then
 			uinput_diagnose
 		fi
