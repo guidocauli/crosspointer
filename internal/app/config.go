@@ -46,9 +46,14 @@ type Config struct {
 	Screen     string `json:"screen"`      // WxH override for compositors without monitor info
 	// Keyboard: a source shares its keyboard with the computer that has the
 	// cursor; a client accepts the source's keystrokes. Off by default.
-	Keyboard bool        `json:"keyboard,omitempty"`
-	Layout   geom.Layout `json:"layout"`
-	Hosts    []Host      `json:"hosts,omitempty"` // computers seen so far, for the enrollment list
+	Keyboard bool `json:"keyboard,omitempty"`
+	// SourceID/SourceIDAddr: the one source this client is bound to, learned at
+	// the first connection to SourceIDAddr; a different computer answering at
+	// that address is refused. Changing source_addr rebinds.
+	SourceID     string      `json:"source_id,omitempty"`
+	SourceIDAddr string      `json:"source_id_addr,omitempty"`
+	Layout       geom.Layout `json:"layout"`
+	Hosts        []Host      `json:"hosts,omitempty"` // computers seen so far, for the enrollment list
 
 	dir string
 	mu  sync.Mutex // guards Hosts

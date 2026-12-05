@@ -27,6 +27,11 @@ type ClientOptions struct {
 	Logf           Logf
 	// OnState is called when the connection or cursor ownership changes.
 	OnState func(connected, active bool)
+	// SourceID is the node id of the one source this client belongs to; empty
+	// means "the first one that answers", reported through OnSource so the
+	// caller can keep it. A different source answering is refused.
+	SourceID string
+	OnSource func(id string)
 }
 
 // Client is the role of a computer that receives the cursor.
@@ -76,7 +81,7 @@ func (c *Client) Run(ctx context.Context, nc net.Conn) error {
 		return err
 	}
 	pc := proto.NewConn(nc)
-	hello := proto.Hello{Version: proto.Version, NodeID: c.o.SelfID, Name: c.o.Name, Monitors: mons, Keyboard: c.accepts()}
+	hello := proto.Hello{Version: proto.Version, NodeID: c.o.SelfID, Name: c.o.Name, Monitors: mons, Keyboard: c.accepts(), Role: proto.RoleClient}
 	if err := pc.WriteJSON(proto.THello, hello); err != nil {
 		return err
 	}
@@ -91,6 +96,16 @@ func (c *Client) Run(ctx context.Context, nc net.Conn) error {
 	var sh proto.Hello
 	if err := json.Unmarshal(b, &sh); err != nil {
 		return err
+	}
+	if sh.Role == proto.RoleClient {
+		return fmt.Errorf("%q is a client, not a source: wrong address?", sh.Name)
+	}
+	if want := c.o.SourceID; want != "" && sh.NodeID != want {
+		return fmt.Errorf("%q (%s) answers where the source of this client should be: there is one source, and this client is bound to another computer (change the source address to rebind)", sh.Name, sh.NodeID)
+	}
+	if c.o.SourceID == "" && c.o.OnSource != nil && sh.NodeID != "" {
+		c.o.SourceID = sh.NodeID
+		c.o.OnSource(sh.NodeID)
 	}
 	c.o.Logf.F("connected to source %s", sh.Name)
 	c.state(true, false)

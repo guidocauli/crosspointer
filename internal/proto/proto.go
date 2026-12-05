@@ -46,7 +46,16 @@ type Hello struct {
 	// Keyboard: from a client, "I accept keystrokes from the source"; from the
 	// source, "I share my keyboard".
 	Keyboard bool `json:"keyboard,omitempty"`
+	// Role is "source" or "client": there is exactly one source, and two
+	// computers claiming to be one must not talk to each other.
+	Role string `json:"role,omitempty"`
 }
+
+// Roles carried in Hello.Role.
+const (
+	RoleSource = "source"
+	RoleClient = "client"
+)
 
 // Key encodes a TKey payload.
 func Key(code uint16, down bool) []byte {

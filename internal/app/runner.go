@@ -95,8 +95,17 @@ func runClient(ctx context.Context, cfg *Config, cb Callbacks, rt *Runtime, id *
 	if cfg.SourceAddr == "" {
 		return errors.New("source address not set")
 	}
+	pinned := ""
+	if cfg.SourceIDAddr == cfg.SourceAddr {
+		pinned = cfg.SourceID
+	}
 	cli := engine.NewClient(engine.ClientOptions{
 		SelfID: cfg.NodeID, Name: cfg.Name, Backend: be, AcceptKeyboard: cfg.Keyboard, Logf: cb.Logf, OnState: cb.OnState,
+		SourceID: pinned,
+		OnSource: func(id string) {
+			cfg.SourceID, cfg.SourceIDAddr = id, cfg.SourceAddr
+			_ = cfg.Save()
+		},
 	})
 	rt.Client = cli
 	if started != nil {

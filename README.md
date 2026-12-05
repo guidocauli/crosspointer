@@ -139,11 +139,21 @@ La tastiera del sorgente segue il mouse: i tasti vanno al computer in cui si tro
 - GNOME/KDE (portal): il consenso del desktop include la tastiera. macOS: serve anche il permesso Monitoraggio input.
 - ION: serve la patch aggiornata (`ion-condivisione-mouse.patch`, comandi `share-keys` e `share-key`).
 
+## Più client e scollegamenti
+
+- Si possono associare quanti client si vuole: l'associazione si ripete per ciascuno (GUI: scheda «Computer»; CLI: `pair listen` sul sorgente e `pair connect` sul client). Ogni nuovo client si dispone a destra dei precedenti, poi lo si sposta nell'editor della disposizione.
+- Quando un client si scollega (spento, rete persa, `trust remove`), gli schermi rimasti si riuniscono: i computer che erano collegati al resto solo attraverso quello che se n'è andato scorrono, tutti insieme e mantenendo la loro forma, fino a toccare il gruppo principale, così il cursore non trova buchi nelle coordinate. La disposizione scelta dall'utente resta salvata intatta: quando il client torna riprende il suo posto e gli altri si riaprono.
+- Il cursore non finisce mai su un computer scollegato; se lo scollegamento avviene mentre il cursore è lì, il mouse e la tastiera tornano subito al sorgente.
+
+## Una sola sorgente
+
+Ci può essere una sola sorgente. Il sorgente rifiuta chi si presenta a sua volta come sorgente, e un client rifiuta chi risponde come client. Inoltre il client si lega alla prima sorgente con cui si collega (identità, non solo indirizzo): se all'indirizzo configurato risponde un altro computer, la connessione è rifiutata con un messaggio esplicito. Cambiando `source_addr` il client si rilega alla nuova sorgente.
+
 ## Limiti noti di questa versione
 
 - Niente clipboard né trascinamento di file; la tastiera è opzionale (vedi sotto).
 - Tastiera: i tasti viaggiano come tasti fisici e ogni computer applica il proprio layout. Un tasto tenuto premuto mentre il mouse cambia schermo può restare incastrato su X11/evdev (Windows e macOS lo gestiscono). Windows non permette di catturare Ctrl+Alt+Canc e alcune combinazioni col tasto Windows. Backend portal: la tastiera è catturata insieme al puntatore per tutta la sessione. macOS e Windows reali non sono stati provati.
-- Topologia a stella (la sorgente decide); la scoperta automatica (mDNS) e più
+- Topologia a stella con un'unica sorgente; la scoperta automatica (mDNS) e più
   mouse fisici su macchine diverse non ci sono ancora.
 - Con DPI diversi tra computer, le coordinate sono pixel logici (macOS e
   Hyprland) o fisici (Windows, X11): da rifinire.

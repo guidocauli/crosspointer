@@ -82,7 +82,8 @@ type Source struct {
 	o SourceOptions
 
 	mu     sync.Mutex
-	layout *geom.Layout
+	layout *geom.Layout // every computer, in the place the user gave it (saved)
+	eff    *geom.Layout // what the cursor travels on: connected computers only, holes closed
 	peers  map[string]*peer
 	owner  string // "" = this computer owns the cursor
 	armed  bool
@@ -112,7 +113,7 @@ func NewSource(o SourceOptions) *Source {
 	if l == nil {
 		l = &geom.Layout{}
 	}
-	return &Source{o: o, layout: l.Clone(), peers: map[string]*peer{}, held: map[uint16]bool{}, armed: true, notify: make(chan struct{}, 1), barrDirty: make(chan struct{}, 1)}
+	return &Source{o: o, layout: l.Clone(), eff: l.Clone(), peers: map[string]*peer{}, held: map[uint16]bool{}, armed: true, notify: make(chan struct{}, 1), barrDirty: make(chan struct{}, 1)}
 }
 
 // Layout returns a copy of the current layout.
@@ -130,6 +131,7 @@ func (s *Source) SetLayout(l *geom.Layout) error {
 	s.mu.Lock()
 	s.layout = l.Clone()
 	s.ensureSelfLocked()
+	s.relayoutLocked()
 	s.pushLayoutLocked()
 	s.mu.Unlock()
 	s.changed()
@@ -195,6 +197,20 @@ func (s *Source) notifier(ctx context.Context) {
 	}
 }
 
+// relayoutLocked recomputes the layout the cursor travels on: the computers that
+// are not connected do not take part, and the others close up around the gap.
+func (s *Source) relayoutLocked() {
+	s.eff = s.layout.Compact(s.o.SelfID, func(id string) bool { return s.peers[id] != nil })
+}
+
+// EffectiveLayout returns a copy of the layout in use right now (only the
+// connected computers, with the holes closed).
+func (s *Source) EffectiveLayout() *geom.Layout {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.eff.Clone()
+}
+
 func (s *Source) ensureSelfLocked() {
 	mons, err := s.o.Backend.Monitors()
 	if err != nil {
@@ -218,6 +234,7 @@ func (s *Source) Run(ctx context.Context) error {
 	}
 	s.mu.Lock()
 	s.ensureSelfLocked()
+	s.relayoutLocked()
 	s.mu.Unlock()
 	go s.notifier(ctx)
 	go s.forward(ctx)
@@ -265,7 +282,7 @@ func (s *Source) barrierWorker(ctx context.Context) {
 		case <-s.barrDirty:
 		}
 		s.mu.Lock()
-		b := s.layout.Barriers(s.o.SelfID, func(id string) bool { return s.peers[id] != nil })
+		b := s.eff.Barriers(s.o.SelfID, func(id string) bool { return s.peers[id] != nil })
 		s.mu.Unlock()
 		if slicesEqual(b, last) {
 			continue
@@ -309,7 +326,7 @@ func (s *Source) onActivation(a input.Activation) {
 	if s.owner != "" {
 		return
 	}
-	if cr, ok := s.layout.Neighbor(s.o.SelfID, a.X, a.Y, a.Dir); ok && s.peers[cr.NodeID] != nil {
+	if cr, ok := s.eff.Neighbor(s.o.SelfID, a.X, a.Y, a.Dir); ok && s.peers[cr.NodeID] != nil {
 		s.park = geom.Point{X: a.X, Y: a.Y}
 		s.enterLocked(s.peers[cr.NodeID], cr.X, cr.Y)
 		if s.owner != "" {
@@ -374,8 +391,8 @@ func (s *Source) tick() {
 	}
 	s.noPosSince, s.noPosWarn = time.Time{}, false
 	var hit *geom.Crossing
-	for _, d := range s.layout.EdgeDirs(s.o.SelfID, x, y) {
-		if cr, ok := s.layout.Neighbor(s.o.SelfID, x, y, d); ok && s.peers[cr.NodeID] != nil {
+	for _, d := range s.eff.EdgeDirs(s.o.SelfID, x, y) {
+		if cr, ok := s.eff.Neighbor(s.o.SelfID, x, y, d); ok && s.peers[cr.NodeID] != nil {
 			c := cr
 			hit = &c
 			break
@@ -467,6 +484,12 @@ func (s *Source) releaseLocked() {
 func (s *Source) dropLocked(p *peer) {
 	_ = p.nc.Close()
 	delete(s.peers, p.id)
+	defer func() {
+		// the remaining screens close up around the one that left
+		s.relayoutLocked()
+		s.pushLayoutLocked()
+		s.markBarriers()
+	}()
 	if s.owner == p.id {
 		s.owner = ""
 		_ = s.o.Backend.SetGrab(false) // fail-safe: never leave the local mouse locked
@@ -603,11 +626,14 @@ func (s *Source) handle(nc net.Conn) (herr error) {
 	if h.Version != proto.Version {
 		return fmt.Errorf("protocol version %d not supported", h.Version)
 	}
+	if h.Role == proto.RoleSource {
+		return fmt.Errorf("%q is also a source: there can be only one source (set it up as a client, or stop one of the two)", h.Name)
+	}
 	p := &peer{id: h.NodeID, name: h.Name, addr: nc.RemoteAddr().String(), pc: pc, nc: nc, keys: h.Keyboard}
 	if tc, ok := nc.(*tls.Conn); ok {
 		p.fp, _ = secure.PeerFingerprint(tc)
 	}
-	if err := p.send(proto.THello, mustJSON(proto.Hello{Version: proto.Version, NodeID: s.o.SelfID, Name: s.o.Name, Keyboard: s.shares()})); err != nil {
+	if err := p.send(proto.THello, mustJSON(proto.Hello{Version: proto.Version, NodeID: s.o.SelfID, Name: s.o.Name, Keyboard: s.shares(), Role: proto.RoleSource})); err != nil {
 		return err
 	}
 
@@ -628,6 +654,7 @@ func (s *Source) handle(nc net.Conn) (herr error) {
 	}
 	n.Name = p.name
 	n.Monitors = h.Monitors
+	s.relayoutLocked()
 	s.pushLayoutLocked()
 	s.mu.Unlock()
 	s.o.Logf.F("peer %s connected (%s)", p.name, p.addr)
@@ -675,7 +702,7 @@ func (s *Source) placeRightLocked() geom.Point {
 }
 
 func (s *Source) pushLayoutLocked() {
-	b := mustJSON(s.layout)
+	b := mustJSON(s.eff)
 	for _, p := range s.peers {
 		if err := p.send(proto.TLayout, b); err != nil {
 			s.o.Logf.F("layout to %s: %v", p.name, err)
@@ -690,7 +717,7 @@ func (s *Source) onEdge(p *peer, x, y int, d geom.Dir) {
 	if s.owner != p.id {
 		return
 	}
-	cr, ok := s.layout.Neighbor(p.id, x, y, d)
+	cr, ok := s.eff.Neighbor(p.id, x, y, d)
 	if !ok {
 		return
 	}
