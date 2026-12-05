@@ -2,6 +2,7 @@ package engine
 
 import (
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -26,5 +27,44 @@ func TestInjectionErrorsDoNotDisconnect(t *testing.T) {
 	time.Sleep(300 * time.Millisecond)
 	if len(r.src.Peers()) != 1 || r.src.Owner() != "cli" {
 		t.Fatalf("the session ended on an injection error: peers=%d owner=%q", len(r.src.Peers()), r.src.Owner())
+	}
+}
+
+// slow injects like a compositor that answers once per frame.
+type slow struct {
+	*input.Fake
+	calls *int
+	mu    *sync.Mutex
+}
+
+func (s slow) Move(dx, dy int) error {
+	time.Sleep(15 * time.Millisecond)
+	s.mu.Lock()
+	*s.calls++
+	s.mu.Unlock()
+	return s.Fake.Move(dx, dy)
+}
+
+func TestSlowBackendDoesNotLag(t *testing.T) {
+	var calls int
+	var mu sync.Mutex
+	r := newRigEdge(t, true, false, func(s *SourceOptions, c *ClientOptions) {
+		c.Backend = slow{c.Backend.(*input.Fake), &calls, &mu}
+	})
+	cross(t, r)
+	r.cliB.SetPosition(100, 100)
+	start := time.Now()
+	for i := 0; i < 200; i++ { // 2 seconds of mouse at 1000 Hz, sent in a burst
+		r.srcB.Emit(input.Event{Kind: input.Motion, DX: 2, DY: 1})
+		time.Sleep(time.Millisecond)
+	}
+	waitFor(t, "cursor at the end of the motion", func() bool { x, y, _ := r.cliB.Position(); return x == 500 && y == 300 })
+	lag := time.Since(start) - 200*time.Millisecond
+	mu.Lock()
+	n := calls
+	mu.Unlock()
+	t.Logf("injected 200 motions with %d calls, %v behind", n, lag)
+	if lag > 400*time.Millisecond {
+		t.Fatalf("the cursor lags %v behind the mouse", lag)
 	}
 }

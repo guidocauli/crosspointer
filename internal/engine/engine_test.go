@@ -141,7 +141,7 @@ func TestCursorRoundTrip(t *testing.T) {
 
 	// the user moves away from the client's left edge, then pushes against it again
 	r.cliB.SetPosition(40, 120)
-	time.Sleep(30 * time.Millisecond)
+	time.Sleep(150 * time.Millisecond)
 	r.cliB.SetPosition(0, 120)
 	r.srcB.Emit(input.Event{Kind: input.Motion, DX: -20, DY: 0})
 	waitFor(t, "cursor returned", func() bool { return r.src.Owner() == "src" })
@@ -475,7 +475,7 @@ func TestEdgeBackendBarriersAndRoundTrip(t *testing.T) {
 	waitFor(t, "motion forwarded", func() bool { return has(r.cliB, "move 5 2") })
 	// the client reports reaching its left edge: the source releases the capture
 	r.cliB.SetPosition(40, 200)
-	time.Sleep(30 * time.Millisecond)
+	time.Sleep(150 * time.Millisecond)
 	r.cliB.SetPosition(0, 200)
 	r.edge.Emit(input.Event{Kind: input.Motion, DX: -20})
 	waitFor(t, "released at the touch point", func() bool {
@@ -513,7 +513,7 @@ func TestReturnWithJitteryPush(t *testing.T) {
 	r.srcB.SetPosition(1919, 300)
 	waitFor(t, "handed over", func() bool { return r.src.Owner() == "cli" })
 	r.cliB.SetPosition(60, 300)
-	time.Sleep(40 * time.Millisecond)
+	time.Sleep(150 * time.Millisecond)
 	r.cliB.SetPosition(0, 300)
 	r.srcB.Emit(input.Event{Kind: input.Motion, DX: -2, DY: 0})
 	r.srcB.Emit(input.Event{Kind: input.Motion, DX: 0, DY: 1}) // last packet runs along the edge

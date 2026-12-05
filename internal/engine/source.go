@@ -35,8 +35,17 @@ func (l Logf) F(format string, args ...any) {
 	}
 }
 
+// D logs only when debug is on: routine events such as the cursor crossing.
+func (l Logf) D(debug bool, format string, args ...any) {
+	if debug {
+		l.F(format, args...)
+	}
+}
+
 // SourceOptions configures a Source.
 type SourceOptions struct {
+	// Debug adds the routine events to the log (the cursor moving between computers).
+	Debug   bool
 	SelfID  string
 	Name    string
 	Layout  *geom.Layout
@@ -433,7 +442,7 @@ func (s *Source) enterLocked(p *peer, x, y int) {
 	}
 	s.owner = p.id
 	s.syncKeysLocked()
-	s.o.Logf.F("cursor -> %s (%d,%d)", p.name, x, y)
+	s.o.Logf.D(s.o.Debug, "cursor -> %s (%d,%d)", p.name, x, y)
 	s.changed()
 }
 
@@ -744,7 +753,7 @@ func (s *Source) onEdge(p *peer, x, y int, d geom.Dir) {
 			s.o.Logf.F("warp: %v", err)
 		}
 		s.armed = false
-		s.o.Logf.F("cursor <- back to this computer (%d,%d)", cr.X, cr.Y)
+		s.o.Logf.D(s.o.Debug, "cursor <- back to this computer (%d,%d)", cr.X, cr.Y)
 		s.changed()
 		return
 	}
@@ -759,7 +768,7 @@ func (s *Source) onEdge(p *peer, x, y int, d geom.Dir) {
 	_ = p.send(proto.TLeave, nil)
 	s.owner = q.id
 	s.syncKeysLocked()
-	s.o.Logf.F("cursor %s -> %s (%d,%d)", p.name, q.name, cr.X, cr.Y)
+	s.o.Logf.D(s.o.Debug, "cursor %s -> %s (%d,%d)", p.name, q.name, cr.X, cr.Y)
 	s.changed()
 }
 

@@ -74,6 +74,7 @@ func (u *ui) applyConfig() {
 	u.optMin.SetChecked(c.StartMinimized)
 	u.optAuto.SetChecked(c.AutoRun)
 	u.optNotify.SetChecked(!c.NoNotify)
+	u.optDebug.SetChecked(c.Debug)
 	u.lv.SetLayout(&c.Layout, c.NodeID)
 	u.lv.SetOnline(nil)
 	u.peers.SetText("")

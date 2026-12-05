@@ -52,6 +52,9 @@ type Config struct {
 	StartMinimized bool `json:"start_minimized,omitempty"`
 	AutoRun        bool `json:"auto_run,omitempty"`
 	NoNotify       bool `json:"no_notify,omitempty"` // notifications are on unless this is set
+	// Debug adds routine events (the cursor moving between computers) to the
+	// log; the environment variable CROSSPOINTER_DEBUG=1 does the same.
+	Debug bool `json:"debug,omitempty"`
 	// SourceID/SourceIDAddr: the one source this client is bound to, learned at
 	// the first connection to SourceIDAddr; a different computer answering at
 	// that address is refused. Changing source_addr rebinds.
@@ -186,3 +189,6 @@ func SetPort(addr, port string) (string, error) {
 	}
 	return net.JoinHostPort(h, port), nil
 }
+
+// DebugOn reports whether routine events go to the log.
+func (c *Config) DebugOn() bool { return c.Debug || os.Getenv("CROSSPOINTER_DEBUG") != "" }

@@ -20,6 +20,9 @@ import (
 )
 
 // syncBuf is a bytes.Buffer safe for a child process writing while the test reads.
+// the end-to-end tests read the cursor crossings from the logs
+func init() { _ = os.Setenv("CROSSPOINTER_DEBUG", "1") }
+
 type syncBuf struct {
 	mu sync.Mutex
 	b  bytes.Buffer

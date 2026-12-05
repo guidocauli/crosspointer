@@ -22,7 +22,7 @@ import (
 
 const usage = `crosspointerd - Guido Cauli <guido.cauli@gmail.com>
 
-Usage: crosspointerd [-config DIR] [-context NAME] COMMAND
+Usage: crosspointerd [-config DIR] [-context NAME] [-debug] COMMAND
 
 Commands:
   crosspointerd source                       run as the computer that owns the mouse
@@ -42,12 +42,14 @@ Commands:
   crosspointerd layout show                  print the screen layout (source)
   crosspointerd layout place NODE SIDE ANCHOR   put NODE to the left|right|above|below ANCHOR
   crosspointerd config set KEY VALUE         role, name, port, pair_port, source_addr (IP or IP:PORT),
-                                             listen, pair_addr, backend, screen, keyboard (on|off)
+                                             listen, pair_addr, backend, screen, keyboard (on|off), debug (on|off)
   crosspointerd version
 
 -config DIR sets the configuration directory (default: user config dir/crosspointer);
 it must come before the command. -context NAME (or CROSSPOINTER_CONTEXT) pins a context for this run
 and disables automatic switching; without it the active context is used.
+-debug (or CROSSPOINTER_DEBUG=1, or "config set debug on") also logs the routine events,
+such as the cursor moving between computers.
 `
 
 func main() {
@@ -55,8 +57,12 @@ func main() {
 	fs.Usage = func() { fmt.Fprint(os.Stderr, usage) }
 	dirFlag := fs.String("config", "", "configuration directory")
 	ctxFlag := fs.String("context", os.Getenv("CROSSPOINTER_CONTEXT"), "context to use")
+	debugFlag := fs.Bool("debug", false, "log routine events too (the cursor moving between computers)")
 	_ = fs.Parse(os.Args[1:])
 	args := fs.Args()
+	if *debugFlag {
+		_ = os.Setenv("CROSSPOINTER_DEBUG", "1")
+	}
 	if len(args) == 0 {
 		fs.Usage()
 		os.Exit(2)
@@ -336,6 +342,15 @@ func cmdConfig(cfg *app.Config, args []string) {
 		cfg.PairAddr = args[2]
 	case "backend":
 		cfg.Backend = args[2]
+	case "debug":
+		switch strings.ToLower(args[2]) {
+		case "on", "true", "yes", "1":
+			cfg.Debug = true
+		case "off", "false", "no", "0":
+			cfg.Debug = false
+		default:
+			fatal(fmt.Errorf("debug: expected on or off"))
+		}
 	case "keyboard":
 		switch strings.ToLower(args[2]) {
 		case "on", "true", "yes", "1":

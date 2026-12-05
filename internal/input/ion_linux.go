@@ -35,8 +35,12 @@ type ION struct {
 	live    bool        // the event stream is connected
 	grabbed atomic.Bool // this backend asked for the grab
 	kgrab   atomic.Bool // ... and for the keyboard grab
-	done    chan struct{}
-	once    sync.Once
+
+	pm     sync.Mutex
+	px, py int
+	pAt    time.Time // when px,py were learned
+	done   chan struct{}
+	once   sync.Once
 }
 
 // DetectION returns the adapter when an ION compositor answers on its socket.
@@ -157,6 +161,15 @@ func (i *ION) Monitors() ([]geom.Monitor, error) {
 
 // Position implements Backend: the compositor knows the exact position.
 func (i *ION) Position() (int, int, bool) {
+	// right after a motion or a warp the compositor already told where the
+	// cursor went: no second round trip (it answers once per frame)
+	i.pm.Lock()
+	if time.Since(i.pAt) < 40*time.Millisecond {
+		x, y := i.px, i.py
+		i.pm.Unlock()
+		return x, y, true
+	}
+	i.pm.Unlock()
 	var r struct{ X, Y float64 }
 	if i.call(map[string]any{"cmd": "share-cursor"}, &r) != nil {
 		return 0, 0, false
@@ -310,12 +323,26 @@ func (i *ION) Events() <-chan Event { return i.ev }
 
 // Warp implements Backend.
 func (i *ION) Warp(x, y int) error {
-	return i.call(map[string]any{"cmd": "share-warp", "x": x, "y": y}, nil)
+	var r struct{ X, Y float64 }
+	return i.placed(&r, i.call(map[string]any{"cmd": "share-warp", "x": x, "y": y}, &r))
 }
 
 // Move implements Backend.
 func (i *ION) Move(dx, dy int) error {
-	return i.call(map[string]any{"cmd": "share-motion", "dx": dx, "dy": dy}, nil)
+	var r struct{ X, Y float64 }
+	return i.placed(&r, i.call(map[string]any{"cmd": "share-motion", "dx": dx, "dy": dy}, &r))
+}
+
+// placed remembers the cursor position the compositor answered with.
+func (i *ION) placed(r *struct{ X, Y float64 }, err error) error {
+	i.pm.Lock()
+	if err == nil {
+		i.px, i.py, i.pAt = int(r.X), int(r.Y), time.Now()
+	} else {
+		i.pAt = time.Time{}
+	}
+	i.pm.Unlock()
+	return err
 }
 
 // Press implements Backend.

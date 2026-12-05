@@ -170,6 +170,10 @@ Ci può essere una sola sorgente. Il sorgente rifiuta chi si presenta a sua volt
 - **Disconnessioni:** il log del client riporta il motivo dato dal sorgente (per esempio "replaced by a newer connection of the same computer": CrossPointer gira due volte su quel computer). Sullo stesso computer può girare una sola copia per configurazione: la GUI e il servizio `crosspointerd@...` insieme non partono, la seconda si ferma con un messaggio. Un errore momentaneo nell'iniettare mouse o tasti non chiude più la sessione.
 - **Tastiera:** il log del sorgente dice, per ogni client che si collega, se la tastiera lo segue e, se no, perché (opzione spenta sul sorgente o sul client, backend che non può catturare o digitare). Con evdev le tastiere già catturate da altri programmi (keyd, kanata...) vengono saltate e si cattura la loro tastiera virtuale.
 
+## Log e debug
+
+Il log normale riporta collegamenti, scollegamenti, stato della tastiera ed errori. I passaggi del cursore tra i computer compaiono solo in modalità debug: opzione «Debug» nelle Opzioni avanzate della GUI, `crosspointerd config set debug on`, `crosspointerd -debug source|client` oppure `CROSSPOINTER_DEBUG=1`.
+
 ## Limiti noti di questa versione
 
 - Niente clipboard né trascinamento di file; la tastiera è opzionale (vedi sotto).

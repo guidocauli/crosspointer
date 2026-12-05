@@ -16,6 +16,8 @@ import (
 
 // ClientOptions configures a Client.
 type ClientOptions struct {
+	// Debug adds the routine events to the log (the cursor arriving and leaving).
+	Debug   bool
 	SelfID  string
 	Name    string
 	Backend input.Backend
@@ -52,6 +54,8 @@ type Client struct {
 
 	startOnce sync.Once
 	startErr  error
+
+	inj injector // injection runs here, off the network reader
 }
 
 // NewClient creates a Client.
@@ -59,7 +63,10 @@ func NewClient(o ClientOptions) *Client {
 	if o.Tick <= 0 {
 		o.Tick = 4 * time.Millisecond
 	}
-	return &Client{o: o, pressed: map[input.Button]bool{}, keysDown: map[uint16]bool{}}
+	c := &Client{o: o, pressed: map[input.Button]bool{}, keysDown: map[uint16]bool{}}
+	c.inj.init()
+	go c.inj.run()
+	return c
 }
 
 // Active reports whether the cursor is currently on this computer, driven by the source.
@@ -175,14 +182,18 @@ func (c *Client) handle(t proto.Type, b []byte) error {
 		if err != nil {
 			return err
 		}
-		if err := c.o.Backend.Warp(v[0], v[1]); err != nil && err != input.ErrUnsupported {
-			c.o.Logf.F("warp: %v", err)
-		}
+		c.inj.do(func() {
+			if err := c.o.Backend.Warp(v[0], v[1]); err != nil && err != input.ErrUnsupported {
+				c.o.Logf.F("warp: %v", err)
+			}
+		})
 		c.mu.Lock()
 		c.active, c.armed, c.moves, c.keyErr, c.injErr = true, false, nil, false, false
 		c.mu.Unlock()
+		c.o.Logf.D(c.o.Debug, "cursor here (%d,%d)", v[0], v[1])
 		c.state(true, true)
 	case proto.TLeave:
+		c.o.Logf.D(c.o.Debug, "cursor left")
 		c.releaseAll()
 		c.mu.Lock()
 		c.active = false
@@ -196,7 +207,7 @@ func (c *Client) handle(t proto.Type, b []byte) error {
 		c.mu.Lock()
 		c.noteMotion(v[0], v[1], time.Now())
 		c.mu.Unlock()
-		c.injected("move", c.o.Backend.Move(v[0], v[1]))
+		c.inj.move(v[0], v[1], func(dx, dy int) { c.injected("move", c.o.Backend.Move(dx, dy)) })
 	case proto.TButton:
 		if len(b) != 2 {
 			return fmt.Errorf("bad button frame")
@@ -209,13 +220,13 @@ func (c *Client) handle(t proto.Type, b []byte) error {
 			delete(c.pressed, btn)
 		}
 		c.mu.Unlock()
-		c.injected("button", c.o.Backend.Press(btn, down))
+		c.inj.do(func() { c.injected("button", c.o.Backend.Press(btn, down)) })
 	case proto.TScroll:
 		v, err := proto.ParseInts(b, 2)
 		if err != nil {
 			return err
 		}
-		c.injected("wheel", c.o.Backend.Wheel(v[0], v[1]))
+		c.inj.do(func() { c.injected("wheel", c.o.Backend.Wheel(v[0], v[1])) })
 	case proto.TBye:
 		if len(b) > 0 {
 			return fmt.Errorf("the source closed the connection: %s", b)
@@ -241,15 +252,17 @@ func (c *Client) handle(t proto.Type, b []byte) error {
 			delete(c.keysDown, code)
 		}
 		c.mu.Unlock()
-		if err := kb.Key(code, down); err != nil && err != input.ErrUnsupported {
-			c.mu.Lock()
-			first := !c.keyErr
-			c.keyErr = true
-			c.mu.Unlock()
-			if first { // once per visit: a client that cannot type would flood the log
-				c.o.Logf.F("keyboard: cannot type here (%v): the mouse works, the keys are lost", err)
+		c.inj.do(func() {
+			if err := kb.Key(code, down); err != nil && err != input.ErrUnsupported {
+				c.mu.Lock()
+				first := !c.keyErr
+				c.keyErr = true
+				c.mu.Unlock()
+				if first { // once per visit: a client that cannot type would flood the log
+					c.o.Logf.F("keyboard: cannot type here (%v): the mouse works, the keys are lost", err)
+				}
 			}
-		}
+		})
 	}
 	return nil
 }
@@ -268,36 +281,56 @@ func (c *Client) releaseAll() {
 	}
 	c.keysDown = map[uint16]bool{}
 	c.mu.Unlock()
-	for _, b := range held {
-		_ = c.o.Backend.Press(b, false)
-	}
-	if kb, ok := c.o.Backend.(input.Keyboard); ok {
-		for _, k := range keys {
-			_ = kb.Key(k, false)
+	c.inj.do(func() {
+		for _, b := range held {
+			_ = c.o.Backend.Press(b, false)
 		}
-	}
+		if kb, ok := c.o.Backend.(input.Keyboard); ok {
+			for _, k := range keys {
+				_ = kb.Key(k, false)
+			}
+		}
+	})
+	c.inj.wait()
 }
 
 // watch sends keepalives and reports when the cursor pushes against an edge.
 func (c *Client) watch(ctx context.Context, pc *proto.Conn) {
 	tick := time.NewTicker(c.o.Tick)
 	defer tick.Stop()
+	var lastLook time.Time
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
 			c.mu.Lock()
+			now := time.Now()
+			c.prune(now)
+			// only a moving cursor can push against an edge: no polling (and no
+			// round trip to the compositor) while it stands still
 			if !c.active || c.layout == nil {
 				c.mu.Unlock()
 				continue
 			}
-			x, y, ok := c.o.Backend.Position()
-			if !ok {
-				c.mu.Unlock()
+			// still: a slow look is enough (the cursor may be moved by a local
+			// pointer); moving: every tick
+			still := len(c.moves) == 0
+			c.mu.Unlock()
+			if still && now.Sub(lastLook) < 100*time.Millisecond {
 				continue
 			}
-			send := c.edgePush(x, y, time.Now())
+			lastLook = now
+			c.inj.wait() // the position after the injected motion
+			x, y, ok := c.o.Backend.Position()
+			if !ok {
+				continue
+			}
+			c.mu.Lock()
+			var send *geom.Dir
+			if c.active && c.layout != nil {
+				send = c.edgePush(x, y, time.Now())
+			}
 			c.mu.Unlock()
 			if send != nil {
 				if c.write(pc, proto.TEdge, proto.Ints(x, y, int(*send))) != nil {

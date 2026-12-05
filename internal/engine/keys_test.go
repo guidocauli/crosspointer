@@ -40,7 +40,7 @@ func TestKeyboardFollowsTheMouse(t *testing.T) {
 
 	// the cursor goes back: keys held on the client are released, the keyboard returns local
 	r.cliB.SetPosition(40, 120)
-	time.Sleep(30 * time.Millisecond)
+	time.Sleep(150 * time.Millisecond)
 	r.cliB.SetPosition(0, 120)
 	r.srcB.Emit(input.Event{Kind: input.Motion, DX: -20})
 	waitFor(t, "shift released on the client", func() bool { return has(r.cliB, "key 42 false") })

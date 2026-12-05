@@ -66,7 +66,7 @@ func Run(ctx context.Context, cfg *Config, cb Callbacks, started func(*Runtime))
 func runSource(ctx context.Context, cfg *Config, cb Callbacks, rt *Runtime, id *secure.Identity, trust *secure.Trust, be input.Backend, started func(*Runtime)) error {
 	layout := cfg.Layout
 	src := engine.NewSource(engine.SourceOptions{
-		SelfID: cfg.NodeID, Name: cfg.Name, Layout: &layout, Backend: be, ShareKeyboard: cfg.Keyboard, Logf: cb.Logf, Trusted: trust.Has,
+		Debug: cfg.DebugOn(), SelfID: cfg.NodeID, Name: cfg.Name, Layout: &layout, Backend: be, ShareKeyboard: cfg.Keyboard, Logf: cb.Logf, Trusted: trust.Has,
 		OnChange: func() {
 			cfg.SetLayout(rt.Source.Layout())
 			cfg.NoteHosts(rt.Source.Peers(), time.Now())
@@ -106,7 +106,7 @@ func runClient(ctx context.Context, cfg *Config, cb Callbacks, rt *Runtime, id *
 		pinned = cfg.SourceID
 	}
 	cli := engine.NewClient(engine.ClientOptions{
-		SelfID: cfg.NodeID, Name: cfg.Name, Backend: be, AcceptKeyboard: cfg.Keyboard, Logf: cb.Logf, OnState: cb.OnState,
+		Debug: cfg.DebugOn(), SelfID: cfg.NodeID, Name: cfg.Name, Backend: be, AcceptKeyboard: cfg.Keyboard, Logf: cb.Logf, OnState: cb.OnState,
 		SourceID: pinned,
 		OnSource: func(id string) {
 			cfg.SourceID, cfg.SourceIDAddr = id, cfg.SourceAddr

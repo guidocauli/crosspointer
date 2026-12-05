@@ -65,6 +65,7 @@ type ui struct {
 	optMin     *widget.Check
 	optAuto    *widget.Check
 	optNotify  *widget.Check
+	optDebug   *widget.Check
 	screen     *widget.Entry
 	startBtn   *widget.Button
 	status     *widget.Label
@@ -197,6 +198,7 @@ func (u *ui) build() fyne.CanvasObject {
 	}
 	u.optMin = opt("Parti ridotto nell'area di notifica (tray)", u.cfg.StartMinimized, func(v bool) { u.cfg.StartMinimized = v })
 	u.optAuto = opt("Avvia la condivisione all'apertura", u.cfg.AutoRun, func(v bool) { u.cfg.AutoRun = v })
+	u.optDebug = opt("Messaggi di debug nel log (passaggi del cursore), dal prossimo avvio", u.cfg.Debug, func(v bool) { u.cfg.Debug = v })
 	u.optNotify = opt("Mostra notifiche sul desktop (collegamenti e errori)", !u.cfg.NoNotify, func(v bool) { u.cfg.NoNotify = !v })
 	u.startBtn = widget.NewButton("Avvia", u.toggle)
 	u.startBtn.Importance = widget.HighImportance
@@ -221,6 +223,7 @@ func (u *ui) build() fyne.CanvasObject {
 		widget.NewFormItem("Dimensione schermo", u.screen),
 		widget.NewFormItem("All'avvio", container.NewVBox(u.optMin, u.optAuto)),
 		widget.NewFormItem("Notifiche", u.optNotify),
+		widget.NewFormItem("Debug", u.optDebug),
 	)
 	optBtn := widget.NewButton("Opzioni avanzate...", func() {
 		d := dialog.NewCustom("Opzioni avanzate", "Chiudi", advanced, u.win)
