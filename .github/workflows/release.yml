@@ -52,7 +52,7 @@ jobs:
           echo "version=$code" >> "$GITHUB_OUTPUT"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
       - name: Build dependencies of the GUI
-        run: sudo apt-get update && sudo apt-get install -y libgl1-mesa-dev xorg-dev xvfb libxkbcommon-dev libwayland-dev wayland-protocols pkg-config
+        run: sudo apt-get update && sudo apt-get install -y libgl1-mesa-dev xorg-dev xvfb libxkbcommon-dev libwayland-dev wayland-protocols pkg-config dbus libei-dev
       - run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
       - run: go vet ./...
       - run: xvfb-run -a go test -count=1 ./...

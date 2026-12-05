@@ -120,6 +120,12 @@ func tostr(v any) string { return fmt.Sprint(v) }
 // startEIS builds and runs the libeis test server of the ei package.
 func startEIS(t *testing.T, dir, mode string, gated bool) (sock string, lines chan string, stdin io.WriteCloser) {
 	t.Helper()
+	if _, err := exec.LookPath("gcc"); err != nil {
+		t.Skip("gcc non disponibile")
+	}
+	if exec.Command("pkg-config", "--exists", "libeis-1.0").Run() != nil {
+		t.Skip("libeis non disponibile")
+	}
 	bin := filepath.Join(dir, "eis_"+mode)
 	flags, _ := exec.Command("pkg-config", "--cflags", "--libs", "libeis-1.0").Output()
 	args := append([]string{"-o", bin, "../ei/testdata/eis_server.c"}, strings.Fields(string(flags))...)
