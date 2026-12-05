@@ -1,0 +1,5 @@
+# CrossPointer (Guido Cauli <guido.cauli@gmail.com>)
+# Lets members of the "input" group create the virtual mouse used to inject
+# events on Linux/Wayland. Install to /etc/udev/rules.d/ and run:
+#   sudo udevadm control --reload && sudo udevadm trigger
+KERNEL=="uinput", SUBSYSTEM=="misc", GROUP="input", MODE="0660", OPTIONS+="static_node=uinput"

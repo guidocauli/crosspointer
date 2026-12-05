@@ -1,0 +1,169 @@
+# CrossPointer 0.1.0-dev - Guido Cauli <guido.cauli@gmail.com>
+
+Condivide un solo mouse tra più computer in rete, su sistemi operativi diversi,
+come se i loro schermi fossero un unico desktop esteso. Questa prima fase
+riguarda **solo il mouse** (movimento, pulsanti, rotella); tastiera e
+trascinamento dei file non sono ancora inclusi.
+
+## Come funziona
+
+- **Sorgente**: il computer con il mouse fisico. Controlla dove si trova il
+  cursore, lo passa a un altro computer quando tocca un bordo che confina con
+  il suo schermo, e inoltra gli eventi al computer che lo possiede.
+- **Client**: i computer che ricevono il cursore. Iniettano gli eventi e
+  segnalano alla sorgente quando il cursore spinge contro un proprio bordo.
+- **Disposizione**: ogni computer comunica i propri monitor (pixel logici). Il
+  layout li colloca su un unico piano globale in due dimensioni; si passa da un
+  computer all'altro solo dove i rettangoli si toccano davvero (con schermi di
+  altezze diverse si passa solo nel tratto in comune).
+- **Sicurezza**: TLS 1.3 con autenticazione reciproca. Ogni computer ha un
+  certificato autofirmato; i computer si riconoscono per impronta (pinning).
+  L'associazione avviene una volta sola confrontando un codice di sei cifre
+  mostrato su entrambi gli schermi (diverso su ciascun lato se qualcuno si
+  inserisce nel mezzo). Se il collegamento cade mentre il cursore è altrove, il
+  mouse locale viene subito liberato.
+
+## Stato dei backend
+
+| Sistema | Backend | Stato |
+|---|---|---|
+| Linux X11 | XInput/XTEST (Go puro) | provato end-to-end con due server X virtuali |
+| Linux Wayland (qualsiasi compositore) | evdev + uinput | scritto, **non provato su hardware** (nell'ambiente di sviluppo manca `/dev/uinput`); i numeri ioctl sono verificati da test |
+| Hyprland | evdev + socket IPC (posizione, monitor, warp) | scritto, non provato su un Hyprland reale |
+| Windows | hook `WH_MOUSE_LL` + `SendInput` | compila per windows/amd64, non eseguito |
+| macOS | `CGEventTap` + `CGEventPost` (cgo) | codice C controllato solo contro dichiarazioni di prova; non compilato con l'SDK Apple, non eseguito |
+
+Tutto il resto (layout, protocollo, TLS, associazione, motore) è coperto da
+test automatici, anche con rilevamento di race.
+
+## Wayland: cosa c'è da sapere
+
+evdev fornisce solo movimenti relativi: la posizione reale del cursore non è
+nota. Senza un adattatore del compositore la posizione viene **stimata**
+sommando i movimenti, e questo è preciso solo con profilo di accelerazione
+piatto (`accel_profile = flat`). Con Hyprland la posizione è esatta (IPC).
+Adattatori nativi per Core:WM (ION), GNOME/KDE (portale InputCapture con libei)
+e Niri sono il passo successivo. I touchpad non sono ancora catturati.
+Serve indicare la dimensione dello schermo se il compositore non ne ha un
+adattatore: `crosspointerd config set screen 2560x1440`.
+
+Installazione rapida su Linux: `packaging/install.sh` compila e installa demone, interfaccia grafica, voce di menu, regola udev e servizio systemd utente (`--system`, `--prefix`, `--no-gui`, `--uninstall`). Su Windows `packaging/crosspointer.iss` (Inno Setup 6) produce l'installer; vedi le istruzioni di compilazione nell'intestazione del file.
+
+## Configurazione guidata
+
+`crosspointer` apre da solo la procedura al primo avvio (e dal pulsante «Configurazione guidata…»). Su ogni computer, prima sulla Sorgente poi sui Client:
+
+1. **Ruolo e nome**: Sorgente (ha il mouse) o Client.
+2. **Controlli**: rete, porte libere (Sorgente), schermi, sistema di input (permessi, compositore compatibile). Ogni problema è spiegato con il rimedio; le impostazioni avanzate permettono di scegliere il backend o la dimensione dello schermo.
+3. **Associazione**: la Sorgente attende («Attendi un computer»), il Client scrive l'indirizzo IP e preme «Associa»; su entrambi compare lo stesso codice da confermare. Prima dell'associazione il Client verifica che la Sorgente sia raggiungibile e spiega se manca l'ascolto o c'è un firewall.
+4. **Avvio e verifica**: il programma parte e conferma il collegamento; se il Client non si collega entro 20 secondi spiega perché (sorgente non avviata, firewall, associazione rifiutata).
+
+Il testo dell'interfaccia e il registro sono selezionabili e copiabili («Copia log»).
+
+Rete: servono due porte TCP raggiungibili sull'altro computer, 24801 (associazione, solo mentre si associa) e 24800 (collegamento, sulla sorgente). `crosspointerd id` (o `crosspointer id`) mostra indirizzi, porte e impronta; `crosspointerd check HOST[:PORT]` e il pulsante «Verifica» dell'interfaccia distinguono «nessun programma in ascolto» da «bloccato dal firewall / indirizzo sbagliato».
+
+Permessi Linux per evdev/uinput:
+
+```sh
+sudo usermod -aG input $USER                       # poi nuovo login
+sudo cp packaging/70-crosspointer.rules /etc/udev/rules.d/
+sudo udevadm control --reload && sudo udevadm trigger
+```
+
+Leggere `/dev/input` equivale a poter registrare ciò che si digita: l'accesso
+va concesso solo a utenti fidati.
+
+## Compilare
+
+Richiede Go 1.24 o successivo. Il demone da riga di comando è Go puro su Linux
+e Windows (`CGO_ENABLED=0`); su macOS usa cgo. La GUI usa Fyne e richiede cgo.
+
+```sh
+go build -o crosspointerd ./cmd/crosspointerd     # demone (CLI)
+go build -o crosspointer  ./cmd/crosspointer      # interfaccia grafica
+go test ./...                               # i test X11 richiedono Xvfb
+```
+
+Dipendenze di sviluppo della GUI su Linux:
+
+- Debian/Ubuntu: `libgl1-mesa-dev xorg-dev libwayland-dev wayland-protocols libxkbcommon-dev`
+- Fedora/RHEL: `mesa-libGL-devel libXcursor-devel libXrandr-devel libXinerama-devel libXi-devel libXxf86vm-devel wayland-devel libxkbcommon-devel`
+- Arch: `mesa libxcursor libxrandr libxinerama libxi libxkbcommon wayland wayland-protocols`
+
+(solo l'elenco Debian/Ubuntu è stato verificato nell'ambiente di sviluppo.)
+
+## Uso rapido (due computer)
+
+Sul computer con il mouse (sorgente):
+
+```sh
+crosspointerd pair listen          # mostra il codice, conferma con "y" se coincide
+crosspointerd source
+```
+
+Sull'altro computer:
+
+```sh
+crosspointerd config set source_addr IP_SORGENTE:24800
+crosspointerd pair connect IP_SORGENTE:24801
+crosspointerd client
+```
+
+Il client appare automaticamente a destra della sorgente; per cambiare lato:
+
+```sh
+crosspointerd layout place NOME_CLIENT left NOME_SORGENTE
+```
+
+Oppure usare `crosspointer` (GUI): scheda Stato per avviare, Associazione per
+associare, Disposizione per trascinare i computer l'uno accanto all'altro.
+
+Porte: 24800/tcp (sessione) e 24801/tcp (solo durante l'associazione).
+
+## Note di sicurezza
+
+- Solo i computer associati possono collegarsi; la revoca è `crosspointerd trust remove`.
+- Un computer non può farsi passare per un altro già connesso (l'identità è legata all'impronta).
+- Il traffico trasporta ogni movimento e clic: usare solo reti che si controllano o,
+  meglio, una VPN; la porta 24800 non va esposta a Internet.
+- macOS: concedere Accessibilità e Monitoraggio input all'applicazione.
+- Windows: per controllare anche le finestre con privilegi elevati, eseguire con privilegi elevati.
+
+## Limiti noti di questa versione
+
+- Solo mouse; niente tastiera, clipboard, trascinamento di file.
+- Topologia a stella (la sorgente decide); la scoperta automatica (mDNS) e più
+  mouse fisici su macchine diverse non ci sono ancora.
+- Con DPI diversi tra computer, le coordinate sono pixel logici (macOS e
+  Hyprland) o fisici (Windows, X11): da rifinire.
+- Lo scorrimento "naturale" di macOS inverte il segno della rotella inoltrata.
+
+## Adattatore nativo ION (Core:WM)
+
+Dentro una sessione Core:WM il backend `ion` (selezione automatica, o `config set backend ion`) parla con il socket IPC del compositore (`COREWM_SOCK`): posizione esatta, warp assoluto, input sintetico e presa del mouse fisico, senza permessi su `/dev/input` o `/dev/uinput`. Il lato compositore sta in `compositor/src/condivisione.rs` di corewm (patch `ion-condivisione-mouse.patch`: comandi IPC `share-*`). La presa dura quanto il canale eventi: se il demone muore, il mouse torna al desktop.
+
+Test dal vivo (ION annidato su Xvfb, `xdotool` come mouse fisico): `CROSSPOINTER_ION_DISPLAY=:97 go test ./internal/input ./cmd/crosspointerd -run ION`. Test sotto Wine: `CROSSPOINTER_WINE=1 go test ./cmd/crosspointerd -run Wine`.
+
+## Adattatori per ambiente
+
+| Ambiente | Monitor | Posizione | Warp | Mouse fisico / iniezione | Stato |
+|---|---|---|---|---|---|
+| X11 | XRandR | reale | reale | XTEST + grab del puntatore | provato (Xvfb) |
+| Core:WM (ION) | IPC `outputs` | reale | reale | IPC `share-*` (presa e iniezione nel compositore) | provato (ION annidato) |
+| Hyprland | IPC `j/monitors` | reale | `movecursor` | evdev + uinput | non provato |
+| Sway | IPC i3 `get_outputs` | stimata | `seat - cursor set` | evdev + uinput | monitor e warp provati (Sway headless) |
+| Niri | IPC `Outputs` | stimata | uinput assoluto | evdev + uinput | risposta IPC simulata, non provato su Niri |
+| GNOME / KDE (Wayland) | portal: regioni libei / zone | virtuale | libei assoluto (RemoteDesktop) | InputCapture a barriere (nessun polling) | codice provato con un portal simulato e libeis reale; da provare su sessione reale (GNOME ≥ 45, Plasma ≥ 6.1) |
+| Windows | GetSystemMetrics | reale | SetCursorPos | hook WH_MOUSE_LL + SendInput | provato sotto Wine |
+| macOS | CoreGraphics | reale | CGWarp | event tap + CGEventPost | mai compilato con l'SDK vero |
+
+Con «stimata» la posizione è la somma dei movimenti, riallineata a ogni warp: esatta solo con accelerazione piatta. 
+## GNOME e KDE (backend `portal`)
+
+Selezionato in automatico su sessioni Wayland GNOME/KDE (o con `-backend portal`). Il protocollo libei è implementato in Go puro (`internal/ei`), senza cgo né libei.so.
+
+- **Client**: portal `RemoteDesktop` (dispositivo puntatore) → socket EIS → movimento assoluto/relativo, pulsanti, rotella. Gli schermi sono le regioni offerte dal compositore.
+- **Source**: portal `InputCapture` con barriere sui bordi che portano a computer collegati; quando il cursore tocca una barriera il compositore cede il mouse (`Activated`) e gli eventi arrivano come ricevitore EIS. Al rientro `Release` rimette il cursore 3 px dentro il bordo da cui è uscito. Se le barriere cambiano la sessione viene ricreata (serve su GNOME 46).
+- Al primo avvio il sistema chiede il permesso con una finestra di dialogo.
+
+Test: `go test ./internal/ei ./internal/input -run 'Portal|Sender|Receiver'` (richiede gcc, libeis e dbus-daemon, altrimenti i test vengono saltati).

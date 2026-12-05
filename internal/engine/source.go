@@ -1,0 +1,661 @@
+// Package engine contains the behaviour of the two CrossPointer roles
+// (Guido Cauli <guido.cauli@gmail.com>):
+//
+//   - Source: the computer that owns the physical mouse. It watches the local
+//     cursor, hands the cursor over to a peer when it crosses a screen edge and
+//     forwards raw mouse events to whichever peer currently owns the cursor.
+//   - Client: a computer that receives the cursor. It injects the events and
+//     reports back when the cursor pushes against one of its edges.
+package engine
+
+import (
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"sort"
+	"sync"
+	"time"
+
+	"github.com/guidocauli/crosspointer/internal/geom"
+	"github.com/guidocauli/crosspointer/internal/input"
+	"github.com/guidocauli/crosspointer/internal/proto"
+	"github.com/guidocauli/crosspointer/internal/secure"
+)
+
+// Logf is a printf-style logger.
+type Logf func(format string, args ...any)
+
+func (l Logf) F(format string, args ...any) {
+	if l != nil {
+		l(format, args...)
+	}
+}
+
+// SourceOptions configures a Source.
+type SourceOptions struct {
+	SelfID  string
+	Name    string
+	Layout  *geom.Layout
+	Backend input.Backend
+	Tick    time.Duration // polling interval of the local cursor (default 4 ms)
+	// Keepalive is the interval of the pings sent to peers (default 5 s); a peer
+	// that stays silent for 30 s is considered gone.
+	Keepalive time.Duration
+	Logf      Logf
+	// Trusted, when set, is checked on every keepalive: a connected peer whose
+	// fingerprint is no longer trusted (revoked from the GUI or the CLI) is dropped.
+	Trusted func(fp string) bool
+	// OnChange is called (from arbitrary goroutines) when peers or the layout change.
+	OnChange func()
+}
+
+// PeerInfo describes a connected peer.
+type PeerInfo struct {
+	ID, Name, Addr string
+	FP             string         // pinned certificate fingerprint
+	Monitors       []geom.Monitor // as reported by the peer, in its local coordinates
+}
+
+type peer struct {
+	id, name, addr string
+	fp             string // pinned certificate fingerprint
+
+	pc *proto.Conn
+	nc net.Conn
+}
+
+func (p *peer) send(t proto.Type, payload []byte) error {
+	_ = p.nc.SetWriteDeadline(time.Now().Add(6 * time.Second))
+	return p.pc.Write(t, payload)
+}
+
+// Source is the role of the computer with the physical mouse.
+type Source struct {
+	o SourceOptions
+
+	mu     sync.Mutex
+	layout *geom.Layout
+	peers  map[string]*peer
+	owner  string // "" = this computer owns the cursor
+	armed  bool
+
+	noPosSince time.Time // when Position() started failing (zero while it works)
+	noPosWarn  bool
+	park       geom.Point // where the local cursor was left when it crossed to a peer
+
+	notify chan struct{} // coalesced change notifications, delivered outside any lock
+
+	edge      input.EdgeBackend // non-nil when the backend reports barrier touches
+	barrDirty chan struct{}     // the barriers may need recomputing
+}
+
+// NewSource creates a Source.
+func NewSource(o SourceOptions) *Source {
+	if o.Tick <= 0 {
+		o.Tick = 4 * time.Millisecond
+	}
+	if o.Keepalive <= 0 {
+		o.Keepalive = 5 * time.Second
+	}
+	l := o.Layout
+	if l == nil {
+		l = &geom.Layout{}
+	}
+	return &Source{o: o, layout: l.Clone(), peers: map[string]*peer{}, armed: true, notify: make(chan struct{}, 1), barrDirty: make(chan struct{}, 1)}
+}
+
+// Layout returns a copy of the current layout.
+func (s *Source) Layout() *geom.Layout {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.layout.Clone()
+}
+
+// SetLayout replaces the layout (the local node keeps its monitors) and pushes it to peers.
+func (s *Source) SetLayout(l *geom.Layout) error {
+	if err := l.Validate(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.layout = l.Clone()
+	s.ensureSelfLocked()
+	s.pushLayoutLocked()
+	s.mu.Unlock()
+	s.changed()
+	return nil
+}
+
+// Peers lists the connected peers.
+func (s *Source) Peers() []PeerInfo {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]PeerInfo, 0, len(s.peers))
+	for _, p := range s.peers {
+		pi := PeerInfo{ID: p.id, Name: p.name, Addr: p.addr, FP: p.fp}
+		if n := s.layout.Node(p.id); n != nil {
+			pi.Monitors = append(pi.Monitors, n.Monitors...)
+		}
+		out = append(out, pi)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+// Kick disconnects a connected peer (used when its trust is revoked). If it owns
+// the cursor, the cursor is taken back.
+func (s *Source) Kick(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if p := s.peers[id]; p != nil {
+		s.dropLocked(p)
+	}
+}
+
+// Owner returns the id of the node that currently owns the cursor.
+func (s *Source) Owner() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.owner == "" {
+		return s.o.SelfID
+	}
+	return s.owner
+}
+
+// changed schedules an OnChange call. It never blocks and never calls back
+// while a lock is held, so the callback may freely use the Source's methods.
+func (s *Source) changed() {
+	s.markBarriers()
+	select {
+	case s.notify <- struct{}{}:
+	default:
+	}
+}
+
+func (s *Source) notifier(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-s.notify:
+			if s.o.OnChange != nil {
+				s.o.OnChange()
+			}
+		}
+	}
+}
+
+func (s *Source) ensureSelfLocked() {
+	mons, err := s.o.Backend.Monitors()
+	if err != nil {
+		s.o.Logf.F("monitors: %v", err)
+	}
+	n := s.layout.Node(s.o.SelfID)
+	if n == nil {
+		s.layout.Nodes = append(s.layout.Nodes, geom.Node{ID: s.o.SelfID, Name: s.o.Name})
+		n = s.layout.Node(s.o.SelfID)
+	}
+	n.Name = s.o.Name
+	if len(mons) > 0 {
+		n.Monitors = mons
+	}
+}
+
+// Run starts capturing and watching the local cursor until ctx ends.
+func (s *Source) Run(ctx context.Context) error {
+	if err := s.o.Backend.Start(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.ensureSelfLocked()
+	s.mu.Unlock()
+	go s.notifier(ctx)
+	go s.forward(ctx)
+	go s.keepalive(ctx)
+	if eb, ok := s.o.Backend.(input.EdgeBackend); ok {
+		s.edge = eb
+		go s.barrierWorker(ctx)
+		go s.activations(ctx)
+		s.markBarriers()
+	}
+
+	t := time.NewTicker(s.o.Tick)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			s.mu.Lock()
+			s.releaseLocked()
+			s.closeAllLocked()
+			s.mu.Unlock()
+			return nil
+		case <-t.C:
+			if s.edge == nil {
+				s.tick()
+			}
+		}
+	}
+}
+
+func (s *Source) markBarriers() {
+	select {
+	case s.barrDirty <- struct{}{}:
+	default:
+	}
+}
+
+// barrierWorker keeps the backend's barriers in line with the layout and the
+// connected peers. The (possibly slow) backend call is made outside the lock.
+func (s *Source) barrierWorker(ctx context.Context) {
+	var last []geom.Segment
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-s.barrDirty:
+		}
+		s.mu.Lock()
+		b := s.layout.Barriers(s.o.SelfID, func(id string) bool { return s.peers[id] != nil })
+		s.mu.Unlock()
+		if slicesEqual(b, last) {
+			continue
+		}
+		if err := s.edge.SetBarriers(b); err != nil {
+			s.o.Logf.F("barriers: %v", err)
+			continue
+		}
+		last = b
+	}
+}
+
+func slicesEqual(a, b []geom.Segment) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// activations hands the cursor to the neighbor when the backend reports a
+// barrier touch.
+func (s *Source) activations(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case a := <-s.edge.Activations():
+			s.onActivation(a)
+		}
+	}
+}
+
+func (s *Source) onActivation(a input.Activation) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.owner != "" {
+		return
+	}
+	if cr, ok := s.layout.Neighbor(s.o.SelfID, a.X, a.Y, a.Dir); ok && s.peers[cr.NodeID] != nil {
+		s.park = geom.Point{X: a.X, Y: a.Y}
+		s.enterLocked(s.peers[cr.NodeID], cr.X, cr.Y)
+		if s.owner != "" {
+			return
+		}
+	}
+	// nobody to give the cursor to (peer gone, layout changed): take it back
+	_ = s.o.Backend.SetGrab(false)
+}
+
+// closeAllLocked disconnects every peer (used on shutdown, so that a restarted
+// Source is not shadowed by connections of the previous one).
+func (s *Source) closeAllLocked() {
+	for id, p := range s.peers {
+		_ = p.send(proto.TBye, nil)
+		_ = p.nc.Close()
+		delete(s.peers, id)
+	}
+}
+
+func (s *Source) keepalive(ctx context.Context) {
+	t := time.NewTicker(s.o.Keepalive)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			s.mu.Lock()
+			for _, p := range s.peers {
+				if s.o.Trusted != nil && p.fp != "" && !s.o.Trusted(p.fp) {
+					s.o.Logf.F("peer %s is no longer trusted: disconnected", p.name)
+					s.dropLocked(p)
+					continue
+				}
+				if err := p.send(proto.TPing, nil); err != nil {
+					s.o.Logf.F("ping %s: %v", p.name, err)
+					s.dropLocked(p)
+				}
+			}
+			s.mu.Unlock()
+		}
+	}
+}
+
+func (s *Source) tick() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.owner != "" {
+		return
+	}
+	x, y, ok := s.o.Backend.Position()
+	if !ok {
+		if s.noPosSince.IsZero() {
+			s.noPosSince = time.Now()
+		} else if !s.noPosWarn && time.Since(s.noPosSince) > 3*time.Second {
+			s.noPosWarn = true
+			s.o.Logf.F("warning: the %s backend cannot report the cursor position, so the mouse cannot cross to other computers (is the compositor adapter supported/updated?)", s.o.Backend.Name())
+		}
+		return
+	}
+	s.noPosSince, s.noPosWarn = time.Time{}, false
+	var hit *geom.Crossing
+	for _, d := range s.layout.EdgeDirs(s.o.SelfID, x, y) {
+		if cr, ok := s.layout.Neighbor(s.o.SelfID, x, y, d); ok && s.peers[cr.NodeID] != nil {
+			c := cr
+			hit = &c
+			break
+		}
+	}
+	if hit == nil {
+		s.armed = true
+		return
+	}
+	if !s.armed {
+		return
+	}
+	s.park = geom.Point{X: x, Y: y}
+	s.enterLocked(s.peers[hit.NodeID], hit.X, hit.Y)
+}
+
+// enterLocked hands the cursor to p and grabs the local mouse.
+func (s *Source) enterLocked(p *peer, x, y int) {
+	if err := p.send(proto.TEnter, proto.Ints(x, y)); err != nil {
+		s.o.Logf.F("enter %s: %v", p.name, err)
+		s.dropLocked(p)
+		return
+	}
+	if err := s.o.Backend.SetGrab(true); err != nil {
+		s.o.Logf.F("grab: %v", err)
+		_ = p.send(proto.TLeave, nil)
+		return
+	}
+	s.owner = p.id
+	s.o.Logf.F("cursor -> %s (%d,%d)", p.name, x, y)
+	s.changed()
+}
+
+// releaseLocked gives the cursor back to the local computer, with no warp.
+func (s *Source) releaseLocked() {
+	if s.owner != "" {
+		if p := s.peers[s.owner]; p != nil {
+			_ = p.send(proto.TLeave, nil)
+		}
+		s.owner = ""
+		_ = s.o.Backend.SetGrab(false)
+		_ = s.o.Backend.Warp(s.park.X, s.park.Y)
+		return
+	}
+	_ = s.o.Backend.SetGrab(false)
+}
+
+func (s *Source) dropLocked(p *peer) {
+	_ = p.nc.Close()
+	delete(s.peers, p.id)
+	if s.owner == p.id {
+		s.owner = ""
+		_ = s.o.Backend.SetGrab(false) // fail-safe: never leave the local mouse locked
+		_ = s.o.Backend.Warp(s.park.X, s.park.Y)
+		s.armed = false
+		s.o.Logf.F("peer %s lost while owning the cursor: mouse restored locally", p.name)
+	}
+	s.changed()
+}
+
+// forward relays captured events to the node that owns the cursor.
+func (s *Source) forward(ctx context.Context) {
+	ev := s.o.Backend.Events()
+	var pending *input.Event
+	for {
+		var e input.Event
+		if pending != nil {
+			e, pending = *pending, nil
+		} else {
+			select {
+			case <-ctx.Done():
+				return
+			case e = <-ev:
+			}
+		}
+		if e.Kind == input.Motion || e.Kind == input.Scroll {
+			// coalesce consecutive events of the same kind
+		drain:
+			for {
+				select {
+				case n := <-ev:
+					if n.Kind == e.Kind {
+						e.DX += n.DX
+						e.DY += n.DY
+					} else {
+						nn := n
+						pending = &nn
+						break drain
+					}
+				default:
+					break drain
+				}
+			}
+		}
+		s.mu.Lock()
+		p := s.peers[s.owner]
+		if s.owner == "" || p == nil {
+			s.mu.Unlock()
+			continue
+		}
+		var err error
+		switch e.Kind {
+		case input.Motion:
+			err = p.send(proto.TMotion, proto.Ints(e.DX, e.DY))
+		case input.Scroll:
+			err = p.send(proto.TScroll, proto.Ints(e.DX, e.DY))
+		case input.ButtonEvent:
+			d := byte(0)
+			if e.Down {
+				d = 1
+			}
+			err = p.send(proto.TButton, []byte{byte(e.Button), d})
+		}
+		if err != nil {
+			s.o.Logf.F("send to %s: %v", p.name, err)
+			s.dropLocked(p)
+		}
+		s.mu.Unlock()
+	}
+}
+
+// Serve accepts TLS connections from clients until ctx ends.
+func (s *Source) Serve(ctx context.Context, ln net.Listener) error {
+	go func() { <-ctx.Done(); ln.Close() }()
+	for {
+		c, err := ln.Accept()
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			return err
+		}
+		go func() {
+			if err := s.handle(c); err != nil && !errors.Is(err, io.EOF) {
+				s.o.Logf.F("connection %s: %s", c.RemoteAddr(), secure.Explain(err, ""))
+			}
+		}()
+	}
+}
+
+func (s *Source) handle(nc net.Conn) (herr error) {
+	defer nc.Close()
+	if tc, ok := nc.(*tls.Conn); ok {
+		_ = tc.SetDeadline(time.Now().Add(10 * time.Second))
+		if err := tc.Handshake(); err != nil {
+			return err
+		}
+	}
+	pc := proto.NewConn(nc)
+	_ = nc.SetReadDeadline(time.Now().Add(10 * time.Second))
+	t, b, err := pc.Read()
+	if err != nil {
+		return err
+	}
+	if t != proto.THello {
+		return fmt.Errorf("expected hello, got frame %d", t)
+	}
+	var h proto.Hello
+	if err := json.Unmarshal(b, &h); err != nil {
+		return err
+	}
+	if h.NodeID == "" || h.NodeID == s.o.SelfID {
+		return fmt.Errorf("invalid node id %q", h.NodeID)
+	}
+	if h.Version != proto.Version {
+		return fmt.Errorf("protocol version %d not supported", h.Version)
+	}
+	p := &peer{id: h.NodeID, name: h.Name, addr: nc.RemoteAddr().String(), pc: pc, nc: nc}
+	if tc, ok := nc.(*tls.Conn); ok {
+		p.fp, _ = secure.PeerFingerprint(tc)
+	}
+	if err := p.send(proto.THello, mustJSON(proto.Hello{Version: proto.Version, NodeID: s.o.SelfID, Name: s.o.Name})); err != nil {
+		return err
+	}
+
+	s.mu.Lock()
+	if old := s.peers[p.id]; old != nil {
+		if old.fp != p.fp {
+			s.mu.Unlock()
+			return fmt.Errorf("node id %q is already used by another computer", p.id)
+		}
+		s.o.Logf.F("peer %s reconnected from %s: replacing the previous connection from %s (two copies of the client running with the same identity make the link flap)", p.name, p.addr, old.addr)
+		s.dropLocked(old)
+	}
+	s.peers[p.id] = p
+	n := s.layout.Node(p.id)
+	if n == nil {
+		s.layout.Nodes = append(s.layout.Nodes, geom.Node{ID: p.id, Name: p.name, Origin: s.placeRightLocked()})
+		n = s.layout.Node(p.id)
+	}
+	n.Name = p.name
+	n.Monitors = h.Monitors
+	s.pushLayoutLocked()
+	s.mu.Unlock()
+	s.o.Logf.F("peer %s connected (%s)", p.name, p.addr)
+	s.changed()
+
+	defer func() {
+		s.mu.Lock()
+		if s.peers[p.id] == p {
+			s.dropLocked(p)
+		}
+		s.mu.Unlock()
+		if herr != nil && !errors.Is(herr, io.EOF) {
+			s.o.Logf.F("peer %s disconnected: %v", p.name, herr)
+		} else {
+			s.o.Logf.F("peer %s disconnected", p.name)
+		}
+	}()
+
+	for {
+		_ = nc.SetReadDeadline(time.Now().Add(20 * time.Second))
+		t, b, err := pc.Read()
+		if err != nil {
+			return err
+		}
+		switch t {
+		case proto.TEdge:
+			v, err := proto.ParseInts(b, 3)
+			if err != nil {
+				return err
+			}
+			s.onEdge(p, v[0], v[1], geom.Dir(v[2]))
+		case proto.TBye:
+			return nil
+		}
+	}
+}
+
+func (s *Source) placeRightLocked() geom.Point {
+	right := 0
+	for i := range s.layout.Nodes {
+		b := s.layout.Nodes[i].GlobalBounds()
+		right = max(right, b.X+b.W)
+	}
+	return geom.Point{X: right}
+}
+
+func (s *Source) pushLayoutLocked() {
+	b := mustJSON(s.layout)
+	for _, p := range s.peers {
+		if err := p.send(proto.TLayout, b); err != nil {
+			s.o.Logf.F("layout to %s: %v", p.name, err)
+		}
+	}
+}
+
+// onEdge handles a client reporting that the cursor pushed against its edge.
+func (s *Source) onEdge(p *peer, x, y int, d geom.Dir) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.owner != p.id {
+		return
+	}
+	cr, ok := s.layout.Neighbor(p.id, x, y, d)
+	if !ok {
+		return
+	}
+	if cr.NodeID == s.o.SelfID {
+		_ = p.send(proto.TLeave, nil)
+		s.owner = ""
+		_ = s.o.Backend.SetGrab(false)
+		if err := s.o.Backend.Warp(cr.X, cr.Y); err != nil {
+			s.o.Logf.F("warp: %v", err)
+		}
+		s.armed = false
+		s.o.Logf.F("cursor <- back to this computer (%d,%d)", cr.X, cr.Y)
+		s.changed()
+		return
+	}
+	q := s.peers[cr.NodeID]
+	if q == nil {
+		return
+	}
+	if err := q.send(proto.TEnter, proto.Ints(cr.X, cr.Y)); err != nil {
+		s.dropLocked(q)
+		return
+	}
+	_ = p.send(proto.TLeave, nil)
+	s.owner = q.id
+	s.o.Logf.F("cursor %s -> %s (%d,%d)", p.name, q.name, cr.X, cr.Y)
+	s.changed()
+}
+
+func mustJSON(v any) []byte {
+	b, err := json.Marshal(v)
+	if err != nil {
+		panic(err)
+	}
+	return b
+}

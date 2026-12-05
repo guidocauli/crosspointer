@@ -1,0 +1,4 @@
+crosspointer
+crosspointerd
+*.exe
+dist/
