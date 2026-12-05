@@ -67,7 +67,7 @@ jobs:
         include:
           - {os_name: linux,   arch: amd64, runner: ubuntu-latest,  ext: ""}
           - {os_name: windows, arch: amd64, runner: windows-latest, ext: ".exe"}
-          - {os_name: macos,   arch: arm64, runner: macos-14,       ext: ""}
+          - {os_name: macos,   arch: arm64, runner: macos-latest,   ext: ""}
     defaults:
       run:
         shell: bash
