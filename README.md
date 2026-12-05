@@ -139,6 +139,13 @@ La tastiera del sorgente segue il mouse: i tasti vanno al computer in cui si tro
 - GNOME/KDE (portal): il consenso del desktop include la tastiera. macOS: serve anche il permesso Monitoraggio input.
 - ION: serve la patch aggiornata (`ion-condivisione-mouse.patch`, comandi `share-keys` e `share-key`).
 
+## Area di notifica e notifiche
+
+- La GUI ha l'icona nell'area di notifica (tray) su Linux, Windows e macOS, con il menu «Mostra CrossPointer», «Avvia/Ferma» ed «Esci». Chiudere la finestra la nasconde nel tray e la condivisione continua; si esce solo da «Esci».
+- Avvio ridotto: opzione «Parti ridotto nell'area di notifica» nella scheda Stato, oppure `crosspointer --minimized` (`-m`). Con «Avvia la condivisione all'apertura» il programma parte da solo, utile come avvio automatico della sessione. Al primo avvio (nessun computer associato) la finestra si mostra comunque.
+- Notifiche: collegamento e perdita della sorgente (client), computer che si collegano o si scollegano (sorgente) ed errori di avvio. Si inviano sul bus D-Bus di sessione (`org.freedesktop.Notifications`) su Linux e con il sistema su Windows e macOS; si disattivano dalla scheda Stato.
+- Linux: serve un desktop che ospiti le icone (StatusNotifier: KDE, Cinnamon, XFCE, Niri con waybar/tray, GNOME con l'estensione AppIndicator). Se non c'è, il programma lo rileva: la finestra non si nasconde e chiuderla esce, così non resta irraggiungibile.
+
 ## Più client e scollegamenti
 
 - Si possono associare quanti client si vuole: l'associazione si ripete per ciascuno (GUI: scheda «Computer»; CLI: `pair listen` sul sorgente e `pair connect` sul client). Ogni nuovo client si dispone a destra dei precedenti, poi lo si sposta nell'editor della disposizione.

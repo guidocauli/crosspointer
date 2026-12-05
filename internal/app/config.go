@@ -47,6 +47,10 @@ type Config struct {
 	// Keyboard: a source shares its keyboard with the computer that has the
 	// cursor; a client accepts the source's keystrokes. Off by default.
 	Keyboard bool `json:"keyboard,omitempty"`
+	// Front end: start hidden in the tray, begin sharing at once, desktop notifications.
+	StartMinimized bool `json:"start_minimized,omitempty"`
+	AutoRun        bool `json:"auto_run,omitempty"`
+	NoNotify       bool `json:"no_notify,omitempty"` // notifications are on unless this is set
 	// SourceID/SourceIDAddr: the one source this client is bound to, learned at
 	// the first connection to SourceIDAddr; a different computer answering at
 	// that address is refused. Changing source_addr rebinds.
