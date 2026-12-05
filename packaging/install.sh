@@ -38,6 +38,27 @@ UDEVFILE="${DESTDIR:-}/etc/udev/rules.d/70-crosspointer.rules"
 D="${DESTDIR:-}"
 
 say() { printf '==> %s\n' "$*"; }
+
+# uinput_diagnose explains why /dev/uinput is not writable for this user.
+uinput_diagnose() {
+	say "WARNING: /dev/uinput is not writable by $USER yet"
+	ls -l /dev/uinput | sed 's/^/      /'
+	grp=$(stat -c %G /dev/uinput 2>/dev/null)
+	mode=$(stat -c %a /dev/uinput 2>/dev/null)
+	if [ "$grp" != input ] || [ "$mode" != 660 ]; then
+		say "  the udev rule was not applied to the device (expected group input, mode 660):"
+		say "    check: udevadm test /sys/devices/virtual/misc/uinput 2>&1 | grep -iE 'crosspointer|GROUP|MODE'"
+		say "    then:  sudo udevadm trigger --action=add --subsystem-match=misc --sysname-match=uinput"
+	elif id -nG | tr ' ' '\n' | grep -qx input; then
+		say "  the device is fine and this session has the input group: is something else (an ACL) denying it?  getfacl /dev/uinput"
+	elif getent group input | cut -d: -f4 | tr ',' '\n' | grep -qx "$USER"; then
+		say "  $USER is in the input group, but this session started before being added to it:"
+		say "  log out and in again (or reboot); 'id -nG' must list input"
+	else
+		say "  $USER is not in the input group and this session is not the active one at the seat (ssh?):"
+		say "  run the installer from the graphical session, or: sudo usermod -aG input $USER and log in again"
+	fi
+}
 sudo_if_needed() { if [ "$(id -u)" -eq 0 ] || [ -n "$D" ]; then "$@"; else sudo "$@"; fi; }
 
 if [ "$UNINSTALL" -eq 1 ]; then
@@ -118,7 +139,7 @@ if [ "$UDEV" -eq 1 ] && [ -f "$SRC/packaging/70-crosspointer.rules" ]; then
 		sudo_if_needed udevadm trigger --subsystem-match=input 2>/dev/null || true
 		sudo_if_needed udevadm settle 2>/dev/null || true
 		if [ "$(id -u)" -ne 0 ] && [ -e /dev/uinput ] && ! [ -w /dev/uinput ]; then
-			say "WARNING: /dev/uinput is still not writable: log out and in again (or: sudo usermod -aG input $USER)"
+			uinput_diagnose
 		fi
 	fi
 	if [ -z "$D" ] && [ "$(id -u)" -ne 0 ] && ! id -nG | tr ' ' '\n' | grep -qx input; then
