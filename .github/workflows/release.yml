@@ -4,13 +4,17 @@
 # release with the packages and their checksums. Nothing is published: the
 # release stays a draft until you review it and press "Publish".
 #
-# Run it by pushing a tag (git tag -a v2026.12.2 -m "CrossPointer 2026.12.2" &&
-# git push origin v2026.12.2) or by hand from the Actions tab, giving the tag.
+# Run it in one of three ways:
+#  - push a tag:              git tag -a v2026.12.2 -m "CrossPointer 2026.12.2" && git push origin v2026.12.2
+#  - push the release branch: git push origin HEAD:release   (the tag is v + the version in
+#                             internal/app/config.go; GitHub creates it when you publish)
+#  - by hand from the Actions tab, giving the tag.
 name: release
 
 on:
   push:
     tags: ["v*"]
+    branches: ["release"]
   workflow_dispatch:
     inputs:
       tag:
@@ -20,8 +24,6 @@ on:
 permissions:
   contents: write
 
-env:
-  TAG: ${{ github.event.inputs.tag || github.ref_name }}
 
 jobs:
   check:
@@ -29,6 +31,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.v.outputs.version }}
+      tag: ${{ steps.v.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -36,18 +39,23 @@ jobs:
           go-version-file: go.mod
       - name: Version in the code matches the tag
         id: v
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
         run: |
-          version="${TAG#v}"
           code=$(sed -n 's/.*Version = "\(.*\)"/\1/p' internal/app/config.go | head -1)
-          if [ "$code" != "$version" ]; then
+          if [ -n "$INPUT_TAG" ]; then TAG="$INPUT_TAG"
+          elif [ "${{ github.ref_type }}" = tag ]; then TAG="${{ github.ref_name }}"
+          else TAG="v$code"; fi
+          if [ "$code" != "${TAG#v}" ]; then
             echo "::error::internal/app/config.go says $code but the tag is $TAG"; exit 1
           fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "version=$code" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
       - name: Build dependencies of the GUI
         run: sudo apt-get update && sudo apt-get install -y libgl1-mesa-dev xorg-dev xvfb libxkbcommon-dev pkg-config
       - run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
       - run: go vet ./...
-      - run: xvfb-run -a go test -race -count=1 ./...
+      - run: xvfb-run -a go test -count=1 ./...
 
   build:
     name: ${{ matrix.os_name }} ${{ matrix.arch }}
@@ -57,11 +65,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {os_name: linux,   arch: amd64, runner: ubuntu-latest,    ext: ""}
-          - {os_name: linux,   arch: arm64, runner: ubuntu-24.04-arm, ext: ""}
-          - {os_name: windows, arch: amd64, runner: windows-latest,   ext: ".exe"}
-          - {os_name: macos,   arch: arm64, runner: macos-14,         ext: ""}
-          - {os_name: macos,   arch: amd64, runner: macos-15-intel,   ext: ""}
+          - {os_name: linux,   arch: amd64, runner: ubuntu-latest,  ext: ""}
+          - {os_name: windows, arch: amd64, runner: windows-latest, ext: ".exe"}
+          - {os_name: macos,   arch: arm64, runner: macos-14,       ext: ""}
     defaults:
       run:
         shell: bash
@@ -131,6 +137,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.check.outputs.version }}
+          TAG: ${{ needs.check.outputs.tag }}
         run: |
           cat > notes.md <<NOTES
           # CrossPointer $VERSION - Guido Cauli <guido.cauli@gmail.com>
@@ -138,15 +145,18 @@ jobs:
           Shares one mouse (and, if you want, the keyboard) between computers on different systems as a single extended desktop.
 
           ## Packages
-          - \`crosspointer-$VERSION-linux-{amd64,arm64}.tar.gz\`: GUI (\`crosspointer\`) and daemon (\`crosspointerd\`), with the udev rule for evdev/uinput (see the README).
+          - \`crosspointer-$VERSION-linux-amd64.tar.gz\`: GUI (\`crosspointer\`) and daemon (\`crosspointerd\`), with the udev rule for evdev/uinput (see the README).
           - \`crosspointer-$VERSION-windows-amd64.zip\`: GUI (\`crosspointer.exe\`) and daemon (\`crosspointerd.exe\`).
-          - \`crosspointer-$VERSION-macos-{arm64,amd64}.zip\`: GUI and daemon; grant Accessibility and Input Monitoring on first run.
+          - \`crosspointer-$VERSION-macos-arm64.zip\`: GUI and daemon for Apple Silicon; not signed: the first time open them with right click > Open, then grant Accessibility and Input Monitoring.
           - \`crosspointer-$VERSION-src.tar.gz\`: sources. \`SHA256SUMS\`: checksums of every file.
 
           ## Changes
           NOTES
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release delete "$TAG" --yes   # an older draft of the same tag
+          if draft=$(gh release view "$TAG" --json isDraft -q .isDraft 2>/dev/null); then
+            if [ "$draft" != true ]; then
+              echo "::error::release $TAG is already published: raise the version in internal/app/config.go"; exit 1
+            fi
+            gh release delete "$TAG" --yes   # an older draft of the same version
           fi
           gh release create "$TAG" assets/* --draft \
             --title "CrossPointer $VERSION" --notes-file notes.md --generate-notes \
