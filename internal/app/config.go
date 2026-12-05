@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -148,4 +149,40 @@ func (c *Config) ScreenMonitors() ([]geom.Monitor, error) {
 		return nil, fmt.Errorf("screen %q: expected WIDTHxHEIGHT", c.Screen)
 	}
 	return []geom.Monitor{{Name: "screen", Rect: geom.Rect{W: wi, H: hi}, Scale: 1}}, nil
+}
+
+// Default TCP ports.
+const (
+	DefaultPort     = "24800"
+	DefaultPairPort = "24801"
+)
+
+// ConnPort is the connection port: the one the source listens on and, unless
+// the source address names another, the one a client dials.
+func (c *Config) ConnPort() string { return PortOf(c.Listen, DefaultPort) }
+
+// PairPort is the pairing port, used both to wait and to connect.
+func (c *Config) PairPort() string { return PortOf(c.PairAddr, DefaultPairPort) }
+
+// SourceDial returns the address a client dials: source_addr, with the
+// connection port added when it names only the host.
+func (c *Config) SourceDial() (string, error) {
+	return NormalizeAddr(c.SourceAddr, c.ConnPort())
+}
+
+// PairDial returns HOST[:PORT] with the pairing port added when missing.
+func (c *Config) PairDial(host string) (string, error) {
+	return NormalizeAddr(host, c.PairPort())
+}
+
+// SetPort sets a port of an address like ":24800", keeping its host.
+func SetPort(addr, port string) (string, error) {
+	if parsePort(port) == 0 {
+		return "", fmt.Errorf("port %q: expected a number from 1 to 65535", port)
+	}
+	h := ""
+	if hh, _, err := net.SplitHostPort(addr); err == nil {
+		h = hh
+	}
+	return net.JoinHostPort(h, port), nil
 }

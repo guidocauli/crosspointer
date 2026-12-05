@@ -55,7 +55,11 @@ type ui struct {
 	role       *widget.RadioGroup
 	name       *widget.Entry
 	listen     *widget.Entry
-	sourceAddr *widget.Entry
+	sourceAddr *widget.Entry // host of the source
+	sourcePort *widget.Entry
+	pairPort   *widget.Entry
+	form       *widget.Form
+	checkBtn   *widget.Button
 	backend    *widget.Select
 	keyboard   *widget.Check
 	optMin     *widget.Check
@@ -174,11 +178,11 @@ func (u *ui) build() fyne.CanvasObject {
 	}
 	u.name = widget.NewEntry()
 	u.name.SetText(u.cfg.Name)
-	u.listen = widget.NewEntry()
-	u.listen.SetText(u.cfg.Listen)
+	u.listen = newPortEntry(mdapp.PortOf(u.cfg.Listen, defConnPort))
 	u.sourceAddr = widget.NewEntry()
-	u.sourceAddr.SetText(u.cfg.SourceAddr)
-	u.sourceAddr.SetPlaceHolder("indirizzo IP della sorgente, es. 192.168.1.20:24800")
+	u.sourceAddr.SetText(hostOf(u.cfg.SourceAddr))
+	u.sourceAddr.SetPlaceHolder("indirizzo IP o nome della sorgente, es. 192.168.1.20")
+	u.sourcePort = newPortEntry(mdapp.PortOf(u.cfg.SourceAddr, defConnPort))
 	u.backend = widget.NewSelect([]string{"auto", "x11", "evdev", "ion", "portal"}, nil)
 	u.backend.SetSelected(u.cfg.Backend)
 	u.screen = widget.NewEntry()
@@ -194,39 +198,48 @@ func (u *ui) build() fyne.CanvasObject {
 	u.optMin = opt("Parti ridotto nell'area di notifica (tray)", u.cfg.StartMinimized, func(v bool) { u.cfg.StartMinimized = v })
 	u.optAuto = opt("Avvia la condivisione all'apertura", u.cfg.AutoRun, func(v bool) { u.cfg.AutoRun = v })
 	u.optNotify = opt("Mostra notifiche sul desktop (collegamenti e errori)", !u.cfg.NoNotify, func(v bool) { u.cfg.NoNotify = !v })
-	u.role.OnChanged = func(string) { u.keyboardLabel() }
-	u.keyboardLabel()
 	u.startBtn = widget.NewButton("Avvia", u.toggle)
+	u.startBtn.Importance = widget.HighImportance
 
-	form := widget.NewForm(
-		widget.NewFormItem("Ruolo", u.role),
-		widget.NewFormItem("Nome del computer", u.name),
-		widget.NewFormItem("Porta di ascolto (solo sorgente)", u.listen),
-		widget.NewFormItem("Indirizzo sorgente (solo client)", u.sourceAddr),
-		widget.NewFormItem("Tastiera", u.keyboard),
+	u.form = widget.NewForm()
+	u.logBox = newSelLog(6)
+	copyLog := widget.NewButton("Copia log", func() { u.win.Clipboard().SetContent(u.logBox.want) })
+	u.reachLabel = newSelText()
+	u.checkBtn = widget.NewButton("Verifica connessione", func() {
+		addr, err := joinAddr(u.sourceAddr, u.sourcePort)
+		if err != nil {
+			u.reachLabel.SetText(err.Error())
+			return
+		}
+		u.checkReach(addr, defConnPort, u.reachLabel)
+	})
+	u.role.OnChanged = func(string) { u.roleChanged() }
+	u.roleChanged()
+
+	advanced := widget.NewForm(
 		widget.NewFormItem("Backend di input", u.backend),
 		widget.NewFormItem("Dimensione schermo", u.screen),
 		widget.NewFormItem("All'avvio", container.NewVBox(u.optMin, u.optAuto)),
 		widget.NewFormItem("Notifiche", u.optNotify),
 	)
-	u.logBox = newSelLog(9)
-	copyLog := widget.NewButton("Copia log", func() { u.win.Clipboard().SetContent(u.logBox.want) })
-	guideText := ("Come si usa:\n" +
-		"1. Scheda «Computer»: associa i due computer (uno «Attende», l'altro «Associa»).\n" +
-		"2. Sul computer con il mouse scegli «Sorgente» e premi «Avvia».\n" +
-		"3. Sull'altro scegli «Client», scrivi l'indirizzo della sorgente (es. 192.168.1.20:24800) e premi «Avvia».\n" +
-		"4. Scheda «Disposizione»: trascina i computer come sono sulla scrivania.")
-	guide := newSelText()
-	guide.SetText(guideText)
-	u.reachLabel = newSelText()
-	checkBtn := widget.NewButton("Verifica connessione alla sorgente", func() {
-		u.checkReach(u.sourceAddr.Text, "24800", u.reachLabel)
+	optBtn := widget.NewButton("Opzioni avanzate...", func() {
+		d := dialog.NewCustom("Opzioni avanzate", "Chiudi", advanced, u.win)
+		d.Resize(fyne.NewSize(560, advanced.MinSize().Height+90))
+		d.Show()
 	})
+	guideText := "1. Scheda «Computer», «Aggiungi un computer»: associa i computer (uno «Attende», l'altro «Associa»).\n" +
+		"2. Sul computer con il mouse scegli «Sorgente» e premi «Avvia».\n" +
+		"3. Sugli altri scegli «Client», scrivi l'indirizzo della sorgente e premi «Avvia».\n" +
+		"4. Scheda «Disposizione»: trascina i computer come sono sulla scrivania."
+	helpBtn := widget.NewButton("Come si usa", func() { dialog.ShowInformation("Come si usa", guideText, u.win) })
 	wizBtn := widget.NewButton("Configurazione guidata...", u.openWizard)
-	wizBtn.Importance = widget.HighImportance
-	statusTab := container.NewBorder(
-		container.NewVBox(wizBtn, widget.NewCard("", "", guide), form, container.NewHBox(u.startBtn, checkBtn, copyLog, u.status), u.reachLabel, u.peers),
-		nil, nil, nil, u.logBox)
+
+	u.status.TextStyle = fyne.TextStyle{Bold: true}
+	top := container.NewVBox(
+		container.NewBorder(nil, nil, container.NewHBox(u.startBtn, u.status), container.NewHBox(wizBtn, copyLog)),
+		u.peers, widget.NewSeparator(), u.form, u.reachLabel,
+		container.NewHBox(optBtn, helpBtn), widget.NewSeparator())
+	statusTab := container.NewVScroll(container.NewBorder(top, nil, nil, nil, u.logBox))
 
 	u.lv = newLayoutView()
 	u.lv.SetLayout(&u.cfg.Layout, u.cfg.NodeID)
@@ -235,7 +248,8 @@ func (u *ui) build() fyne.CanvasObject {
 	layoutTab := container.NewBorder(u.layoutNote, nil, nil, nil, u.lv)
 
 	u.pairAddr = widget.NewEntry()
-	u.pairAddr.SetPlaceHolder("indirizzo del computer in attesa, es. 192.168.1.20:24801")
+	u.pairAddr.SetPlaceHolder("indirizzo IP del computer in attesa, es. 192.168.1.20")
+	u.pairPort = newPortEntry(mdapp.PortOf(u.cfg.PairAddr, defPairPort))
 	u.pairStatus = newSelText()
 	pairTab := u.buildPairTab()
 
@@ -261,8 +275,24 @@ func (u *ui) toggle() {
 
 func (u *ui) start() {
 	u.cfg.Name = strings.TrimSpace(u.name.Text)
-	u.cfg.Listen = strings.TrimSpace(u.listen.Text)
-	u.cfg.SourceAddr = strings.TrimSpace(u.sourceAddr.Text)
+	if strings.HasPrefix(u.role.Selected, "Sorgente") {
+		l, err := listenAddr(u.cfg.Listen, u.listen.Text)
+		if err != nil {
+			dialog.ShowError(err, u.win)
+			return
+		}
+		u.cfg.Listen = l
+	} else {
+		a, err := joinAddr(u.sourceAddr, u.sourcePort)
+		if err != nil {
+			dialog.ShowError(fmt.Errorf("indirizzo della sorgente: %w", err), u.win)
+			return
+		}
+		if a != u.cfg.SourceAddr {
+			u.cfg.SourceID, u.cfg.SourceIDAddr = "", "" // another source: bind to it
+		}
+		u.cfg.SourceAddr = a
+	}
 	u.cfg.Backend = u.backend.Selected
 	u.cfg.Screen = strings.TrimSpace(u.screen.Text)
 	u.cfg.Keyboard = u.keyboard.Checked
@@ -447,7 +477,7 @@ func (u *ui) buildPairTab() fyne.CanvasObject {
 			u.win.Clipboard().SetContent(id.Fingerprint)
 		}
 	})
-	selfCard := widget.NewCard("Questo computer", "", container.NewVBox(u.selfInfo, u.selfNet, container.NewHBox(detect, copyFP)))
+	selfBox := container.NewVBox(u.selfInfo, u.selfNet, container.NewHBox(detect, copyFP))
 	u.showSelfNet()
 
 	// enrollment
@@ -457,15 +487,19 @@ func (u *ui) buildPairTab() fyne.CanvasObject {
 		"1. Sul primo computer premi «Attendi un altro computer»: compare l'indirizzo da usare.\n" +
 		"2. Sul secondo scrivi quell'indirizzo qui sotto e premi «Associa».\n" +
 		"3. Su entrambi compare un codice: se è lo stesso, conferma.\n" +
-		"La porta TCP 24801 dev'essere raggiungibile (firewall).")
-	help := newSelText()
-	help.SetText(helpText)
+		"La porta di associazione (24801 se non la cambi) dev'essere raggiungibile (firewall).")
+	help := widget.NewLabel(helpText)
+	help.Wrapping = fyne.TextWrapWord
 	u.pairReach = newSelText()
-	reachBtn := widget.NewButton("Verifica raggiungibilità", func() { u.checkReach(u.pairAddr.Text, "24801", u.pairReach) })
-	item := widget.NewAccordionItem("Aggiungi un computer",
-		container.NewVBox(help, listenBtn, widget.NewSeparator(), u.pairAddr, container.NewHBox(connectBtn, reachBtn), u.pairReach, u.pairStatus))
-	add := widget.NewAccordion(item)
-	add.Open(0)
+	reachBtn := widget.NewButton("Verifica raggiungibilità", func() {
+		a, err := joinAddr(u.pairAddr, u.pairPort)
+		if err != nil {
+			u.pairReach.SetText(err.Error())
+			return
+		}
+		u.checkReach(a, defPairPort, u.pairReach)
+	})
+	addBox := container.NewVBox(help, listenBtn, widget.NewSeparator(), hostPortRow(u.pairAddr, u.pairPort), container.NewHBox(connectBtn, reachBtn), u.pairReach, u.pairStatus)
 
 	u.trustList = widget.NewList(
 		func() int { return len(u.hosts) },
@@ -495,9 +529,10 @@ func (u *ui) buildPairTab() fyne.CanvasObject {
 		})
 	u.reloadTrust()
 	u.detectLocal()
-	return container.NewBorder(
-		container.NewVBox(selfCard, add, widget.NewLabel("Computer associati:")),
-		nil, nil, nil, u.trustList)
+	return container.NewAppTabs(
+		container.NewTabItem("Associati", u.trustList),
+		container.NewTabItem("Aggiungi un computer", container.NewVScroll(addBox)),
+		container.NewTabItem("Questo computer", container.NewVScroll(selfBox)))
 }
 
 // detectLocal reads this computer's screens (in the background) and shows them.
@@ -587,13 +622,21 @@ func (u *ui) reloadTrust() {
 }
 
 func (u *ui) pair(listen bool) {
-	addr := strings.TrimSpace(u.pairAddr.Text)
-	if !listen && addr == "" {
-		dialog.ShowInformation("Associazione", "Inserisci l'indirizzo del computer in attesa.", u.win)
-		return
-	}
-	if !listen && !strings.Contains(addr, ":") {
-		addr += ":24801"
+	var addr string
+	if listen {
+		l, err := listenAddr(u.cfg.PairAddr, u.pairPort.Text)
+		if err != nil {
+			dialog.ShowError(err, u.win)
+			return
+		}
+		u.cfg.PairAddr = l
+	} else {
+		a, err := joinAddr(u.pairAddr, u.pairPort)
+		if err != nil {
+			dialog.ShowInformation("Associazione", "Indirizzo del computer in attesa: "+err.Error(), u.win)
+			return
+		}
+		addr = a
 	}
 	u.cfg.Name = strings.TrimSpace(u.name.Text)
 	_ = u.cfg.Save()
@@ -725,5 +768,26 @@ func (u *ui) notifyPeers(peers []engine.PeerInfo) {
 		if _, ok := now[id]; !ok {
 			u.notify("CrossPointer", name+" scollegato")
 		}
+	}
+}
+
+// roleChanged shows only the settings of the chosen role.
+func (u *ui) roleChanged() {
+	src := strings.HasPrefix(u.role.Selected, "Sorgente")
+	items := []*widget.FormItem{
+		widget.NewFormItem("Ruolo", u.role),
+		widget.NewFormItem("Nome del computer", u.name),
+	}
+	if src {
+		items = append(items, widget.NewFormItem("Porta di ascolto", fixedWidth(u.listen, 90)))
+	} else {
+		items = append(items, widget.NewFormItem("Sorgente", container.NewBorder(nil, nil, nil, u.checkBtn, hostPortRow(u.sourceAddr, u.sourcePort))))
+	}
+	items = append(items, widget.NewFormItem("Tastiera", u.keyboard))
+	u.form.Items = items
+	u.form.Refresh()
+	u.keyboardLabel()
+	if u.reachLabel != nil {
+		u.reachLabel.SetText("")
 	}
 }

@@ -178,3 +178,25 @@ func TestSSIDParsers(t *testing.T) {
 		t.Fatal("netsh")
 	}
 }
+
+func TestDefaultPorts(t *testing.T) {
+	cfg, _ := LoadConfig(t.TempDir())
+	cfg.SourceAddr = "192.168.1.20"
+	if a, err := cfg.SourceDial(); err != nil || a != "192.168.1.20:24800" {
+		t.Fatalf("%q %v", a, err)
+	}
+	cfg.Listen, _ = SetPort(cfg.Listen, "25000")
+	if a, _ := cfg.SourceDial(); a != "192.168.1.20:25000" || cfg.Listen != ":25000" {
+		t.Fatalf("configured port not used: %q %q", a, cfg.Listen)
+	}
+	cfg.SourceAddr = "pc.lan:26000"
+	if a, _ := cfg.SourceDial(); a != "pc.lan:26000" {
+		t.Fatalf("explicit port must win: %q", a)
+	}
+	if a, _ := cfg.PairDial("10.0.0.5"); a != "10.0.0.5:24801" {
+		t.Fatalf("pair: %q", a)
+	}
+	if _, err := SetPort(":1", "99999"); err == nil {
+		t.Fatal("bad port accepted")
+	}
+}

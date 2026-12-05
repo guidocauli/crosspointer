@@ -54,6 +54,7 @@ type wizard struct {
 	keyboard *widget.Check
 	checks   *selText
 	srcHost  *widget.Entry
+	srcPort  *widget.Entry
 	pairMsg  *selText
 	runMsg   *selText
 	pairBusy bool
@@ -359,13 +360,12 @@ func (w *wizard) pageSourceAddr() *wpage {
 		info.SetText("Sulla Sorgente esegui questa procedura fino a «Associa i computer» e premi «Attendi un computer». Poi scrivi qui il suo indirizzo IP (lo mostra la Sorgente) e premi «Associa».")
 		w.srcHost = widget.NewEntry()
 		w.srcHost.SetPlaceHolder("indirizzo IP della Sorgente, es. 192.168.1.20")
-		if h, _, err := net.SplitHostPort(w.u.cfg.SourceAddr); err == nil {
-			w.srcHost.SetText(h)
-		}
+		w.srcHost.SetText(hostOf(w.u.cfg.SourceAddr))
+		w.srcPort = newPortEntry(mdapp.PortOf(w.u.cfg.SourceAddr, defConnPort))
 		pair := widget.NewButton("Associa", func() { w.pairDial() })
 		pair.Importance = widget.HighImportance
 		already := widget.NewButton("Già associati: salta", func() { w.useExisting() })
-		return container.NewVBox(info, w.srcHost, container.NewHBox(pair, already), w.pairMsg)
+		return container.NewVBox(info, hostPortRow(w.srcHost, w.srcPort), container.NewHBox(pair, already), w.pairMsg)
 	}, enter: func() {
 		w.pairMsg.SetText("")
 		w.setNext(false)
@@ -374,7 +374,7 @@ func (w *wizard) pageSourceAddr() *wpage {
 
 // hostPorts splits what the user typed into the host and the connection port.
 func (w *wizard) hostPorts() (host, connPort string, err error) {
-	a, err := mdapp.NormalizeAddr(w.srcHost.Text, "24800")
+	a, err := joinAddr(w.srcHost, w.srcPort)
 	if err != nil {
 		return "", "", err
 	}
@@ -407,13 +407,13 @@ func (w *wizard) pairDial() {
 		return
 	}
 	cfg := w.u.cfg
-	pairAddr := net.JoinHostPort(host, "24801")
+	pairAddr := net.JoinHostPort(host, mdapp.PortOf(w.u.cfg.PairAddr, defPairPort))
 	ctx := w.newOp()
 	w.pairMsg.SetText("Verifica della connessione a " + pairAddr + " ...")
 	w.setNext(false)
 	go func() {
 		rctx, cancel := context.WithTimeout(ctx, 8*time.Second)
-		r := mdapp.CheckReach(rctx, pairAddr, "24801")
+		r := mdapp.CheckReach(rctx, pairAddr, defPairPort)
 		cancel()
 		if ctx.Err() != nil {
 			return
@@ -525,7 +525,7 @@ func (w *wizard) runState(ctx context.Context, late bool) (msg string, done, fin
 			}
 			return "✓ Sorgente attiva. Collegati: " + strings.Join(n, ", ") + ".\nDisponi gli schermi nella scheda «Disposizione», poi usa il mouse oltre il bordo.", true, true
 		}
-		return "✓ Sorgente in ascolto su " + strings.Join(mdapp.LocalIPs(), ", ") + " (porta 24800).\nAvvia ora il Client con la sua procedura: il suo nome comparirà qui quando si collega.", true, false
+		return "✓ Sorgente in ascolto su " + strings.Join(mdapp.LocalIPs(), ", ") + " (porta " + mdapp.PortOf(w.u.cfg.Listen, defConnPort) + ").\nAvvia ora il Client con la sua procedura: il suo nome comparirà qui quando si collega.", true, false
 	}
 	if w.role == mdapp.RoleClient && u.isConnected() {
 		return "✓ Collegato alla Sorgente. Muovi il mouse della Sorgente oltre il bordo dello schermo per portare il cursore qui.", true, true

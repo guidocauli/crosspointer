@@ -104,8 +104,8 @@ crosspointerd source
 Sull'altro computer:
 
 ```sh
-crosspointerd config set source_addr IP_SORGENTE:24800
-crosspointerd pair connect IP_SORGENTE:24801
+crosspointerd config set source_addr IP_SORGENTE
+crosspointerd pair connect IP_SORGENTE
 crosspointerd client
 ```
 
@@ -118,7 +118,7 @@ crosspointerd layout place NOME_CLIENT left NOME_SORGENTE
 Oppure usare `crosspointer` (GUI): scheda Stato per avviare, Associazione per
 associare, Disposizione per trascinare i computer l'uno accanto all'altro.
 
-Porte: 24800/tcp (sessione) e 24801/tcp (solo durante l'associazione).
+Porte: 24800/tcp (sessione) e 24801/tcp (solo durante l'associazione). Basta scrivere l'indirizzo IP: la porta si aggiunge da sola. Per cambiarle su tutti i computer: `crosspointerd config set port N` e `config set pair_port N` (nel file `config.json` sono `listen` e `pair_addr`); nella GUI c'è una casella «porta» accanto a ogni indirizzo. Un indirizzo scritto come `IP:PORTA` usa quella porta.
 
 ## Note di sicurezza
 

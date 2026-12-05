@@ -119,7 +119,11 @@ func runClient(ctx context.Context, cfg *Config, cb Callbacks, rt *Runtime, id *
 	wait := time.Second
 	for ctx.Err() == nil {
 		d := secure.TLSDialer(5*time.Second, id.TLSConfig(trust))
-		conn, err := d.DialContext(ctx, "tcp", cfg.SourceAddr)
+		addr, err := cfg.SourceDial()
+		if err != nil {
+			return fmt.Errorf("source address: %w", err)
+		}
+		conn, err := d.DialContext(ctx, "tcp", addr)
 		if err == nil {
 			wait = time.Second
 			err = cli.Run(ctx, conn)

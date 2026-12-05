@@ -41,7 +41,8 @@ Commands:
   crosspointerd trust list|remove FPRINT     manage the paired computers
   crosspointerd layout show                  print the screen layout (source)
   crosspointerd layout place NODE SIDE ANCHOR   put NODE to the left|right|above|below ANCHOR
-  crosspointerd config set KEY VALUE         role, name, listen, source_addr, pair_addr, backend, screen, keyboard (on|off)
+  crosspointerd config set KEY VALUE         role, name, port, pair_port, source_addr (IP or IP:PORT),
+                                             listen, pair_addr, backend, screen, keyboard (on|off)
   crosspointerd version
 
 -config DIR sets the configuration directory (default: user config dir/crosspointer);
@@ -234,7 +235,11 @@ func cmdPair(ctx context.Context, cfg *app.Config, args []string) {
 	case "listen":
 		fmt.Printf("waiting for pairing on %s ...\n", cfg.PairAddr)
 		for _, ip := range app.LocalIPs() {
-			fmt.Printf("  on the other computer run:  crosspointerd pair connect %s:%s\n", ip, app.PortOf(cfg.PairAddr, "24801"))
+			if cfg.PairPort() == app.DefaultPairPort {
+				fmt.Printf("  on the other computer run:  crosspointerd pair connect %s\n", ip)
+			} else {
+				fmt.Printf("  on the other computer run:  crosspointerd pair connect %s:%s\n", ip, cfg.PairPort())
+			}
 		}
 		name, err = secure.PairListen(ctx, cfg.PairAddr, id, tr, cfg.Name, confirm)
 	case "connect":
@@ -242,9 +247,9 @@ func cmdPair(ctx context.Context, cfg *app.Config, args []string) {
 			fmt.Fprint(os.Stderr, usage)
 			os.Exit(2)
 		}
-		addr := args[1]
-		if !strings.Contains(addr, ":") {
-			addr += ":24801"
+		addr, aerr := cfg.PairDial(args[1])
+		if aerr != nil {
+			fatal(aerr)
 		}
 		name, err = secure.PairDial(ctx, addr, id, tr, cfg.Name, confirm)
 	default:
@@ -253,7 +258,8 @@ func cmdPair(ctx context.Context, cfg *app.Config, args []string) {
 	}
 	if err != nil {
 		if args[0] == "connect" {
-			fmt.Fprintln(os.Stderr, app.ExplainDial(err, addrOf(args)))
+			a, _ := cfg.PairDial(args[1])
+			fmt.Fprintln(os.Stderr, app.ExplainDial(err, a))
 		}
 		fatal(err)
 	}
@@ -308,7 +314,22 @@ func cmdConfig(cfg *app.Config, args []string) {
 		cfg.Name = args[2]
 	case "listen":
 		cfg.Listen = args[2]
+	case "port":
+		l, err := app.SetPort(cfg.Listen, args[2])
+		if err != nil {
+			fatal(err)
+		}
+		cfg.Listen = l
+	case "pair_port":
+		l, err := app.SetPort(cfg.PairAddr, args[2])
+		if err != nil {
+			fatal(err)
+		}
+		cfg.PairAddr = l
 	case "source_addr":
+		if _, err := app.NormalizeAddr(args[2], cfg.ConnPort()); err != nil {
+			fatal(err)
+		}
 		cfg.SourceAddr = args[2]
 		cfg.SourceID, cfg.SourceIDAddr = "", "" // explicit change: bind to whoever answers there
 	case "pair_addr":
@@ -336,17 +357,6 @@ func cmdConfig(cfg *app.Config, args []string) {
 		fatal(err)
 	}
 	fmt.Println("ok")
-}
-
-// addrOf returns the HOST:PORT given to "pair connect".
-func addrOf(args []string) string {
-	if len(args) < 2 {
-		return ""
-	}
-	if !strings.Contains(args[1], ":") {
-		return args[1] + ":24801"
-	}
-	return args[1]
 }
 
 // serve runs the role in the chosen context and follows the active context: when

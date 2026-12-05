@@ -58,8 +58,10 @@ func (u *ui) syncContextUI() {
 func (u *ui) applyConfig() {
 	c := u.cfg
 	u.name.SetText(c.Name)
-	u.listen.SetText(c.Listen)
-	u.sourceAddr.SetText(c.SourceAddr)
+	u.listen.SetText(mdapp.PortOf(c.Listen, defConnPort))
+	u.sourceAddr.SetText(hostOf(c.SourceAddr))
+	u.sourcePort.SetText(mdapp.PortOf(c.SourceAddr, defConnPort))
+	u.pairPort.SetText(mdapp.PortOf(c.PairAddr, defPairPort))
 	u.backend.SetSelected(c.Backend)
 	u.screen.SetText(c.Screen)
 	u.keyboard.SetChecked(c.Keyboard)
