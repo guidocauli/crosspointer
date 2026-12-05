@@ -157,7 +157,7 @@ func (e *Evdev) Key(code uint16, down bool) error {
 		k, err := newUinputKbd()
 		if err != nil {
 			e.mu.Unlock()
-			return fmt.Errorf("evdev: %w (is /dev/uinput writable? see the udev rule in the docs)", err)
+			return uinputError(err)
 		}
 		e.kbd = k
 	}

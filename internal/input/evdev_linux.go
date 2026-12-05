@@ -231,7 +231,7 @@ func (e *Evdev) Start() error {
 	}
 	var err error
 	if e.rel, err = newUinputRel(); err != nil {
-		return fmt.Errorf("evdev: %w (is /dev/uinput writable? see the udev rule in the docs)", err)
+		return uinputError(err)
 	}
 	if e.wantKeys { // not fatal: Key tries again and reports the error when a key arrives
 		if k, err := newUinputKbd(); err == nil {
@@ -487,4 +487,33 @@ func (e *Evdev) Close() error {
 		e.abs.close()
 	}
 	return nil
+}
+
+// uinputError explains why /dev/uinput cannot be used, from the error of open.
+func uinputError(err error) error {
+	switch {
+	case errors.Is(err, syscall.ENODEV), errors.Is(err, syscall.ENXIO), errors.Is(err, os.ErrNotExist):
+		why := "the uinput kernel module is not loaded: sudo modprobe uinput"
+		if kernelModulesMissing() {
+			why = "the running kernel has no modules on disk (" + kernelRelease() + " is not in /lib/modules): the kernel was updated, reboot"
+		}
+		return fmt.Errorf("evdev: %w (%s)", err, why)
+	case errors.Is(err, os.ErrPermission):
+		return fmt.Errorf("evdev: %w (no permission on /dev/uinput: install the udev rule with install.sh, then log out and in if needed)", err)
+	}
+	return fmt.Errorf("evdev: %w", err)
+}
+
+func kernelRelease() string {
+	b, _ := os.ReadFile("/proc/sys/kernel/osrelease")
+	return strings.TrimSpace(string(b))
+}
+
+func kernelModulesMissing() bool {
+	r := kernelRelease()
+	if r == "" {
+		return false
+	}
+	_, err := os.Stat("/lib/modules/" + r)
+	return os.IsNotExist(err)
 }

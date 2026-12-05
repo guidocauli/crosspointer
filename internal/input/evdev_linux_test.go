@@ -5,6 +5,7 @@ package input
 import (
 	"os"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 	"unsafe"
@@ -100,5 +101,19 @@ func TestKeyboardIsNotAMouse(t *testing.T) {
 	// the virtual keyboard must never be picked up as a keyboard to grab
 	if !strings.HasPrefix(virtualKbName, "crosspointer") {
 		t.Fatal("virtual keyboard name must start with crosspointer so that probe skips it")
+	}
+}
+
+func TestUinputErrorExplains(t *testing.T) {
+	cases := map[error]string{
+		&os.PathError{Op: "open", Path: "/dev/uinput", Err: syscall.ENODEV}: "uinput kernel module",
+		&os.PathError{Op: "open", Path: "/dev/uinput", Err: syscall.EACCES}: "no permission",
+		&os.PathError{Op: "open", Path: "/dev/uinput", Err: syscall.ENOENT}: "uinput kernel module",
+	}
+	for in, want := range cases {
+		got := uinputError(in).Error()
+		if !strings.Contains(got, want) && !(want == "uinput kernel module" && strings.Contains(got, "reboot")) {
+			t.Errorf("%v -> %q, want %q", in, got, want)
+		}
 	}
 }

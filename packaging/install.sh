@@ -135,7 +135,13 @@ if [ "$UDEV" -eq 1 ] && [ -f "$SRC/packaging/70-crosspointer.rules" ]; then
 	# uinput is a module on most distributions: load it now and at every boot
 	echo uinput | sudo_if_needed install -D -m 0644 /dev/stdin "${DESTDIR:-}/etc/modules-load.d/crosspointer.conf"
 	if [ -z "$D" ]; then
-		sudo_if_needed modprobe uinput 2>/dev/null || true
+		if ! [ -d /sys/module/uinput ] && ! sudo_if_needed modprobe uinput; then
+			if ! [ -d "/lib/modules/$(uname -r)" ]; then
+				say "WARNING: cannot load uinput: the running kernel $(uname -r) has no modules on disk (the kernel was updated): reboot, then it loads by itself"
+			else
+				say "WARNING: cannot load the uinput kernel module (see the error above)"
+			fi
+		fi
 		sudo_if_needed udevadm control --reload 2>/dev/null || true
 		# "add" (not the default "change") so the GROUP/MODE of the rule are applied to
 		# a /dev/uinput that already exists
