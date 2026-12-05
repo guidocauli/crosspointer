@@ -39,7 +39,9 @@ func probeKeyboard(f *os.File) (string, bool) {
 	if ioctl(f, eviocgbit(0, uintptr(len(types))), uintptr(unsafe.Pointer(&types[0]))) != nil {
 		return "", false
 	}
-	if !testBit(types, evKey) || testBit(types, evRel) {
+	// a keyboard with a built-in pointer (EV_REL too) is still a keyboard: the
+	// mouse probe leaves such devices alone, so it is taken here
+	if !testBit(types, evKey) {
 		return "", false
 	}
 	keys := make([]byte, 96)
@@ -90,6 +92,7 @@ func (e *Evdev) SetKeyboardGrab(on bool) error {
 	paths, _ := filepath.Glob("/dev/input/event*")
 	var denied bool
 	var opened []*evdevKbd
+	var busy []string
 	for _, p := range paths {
 		f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 		if err != nil {
@@ -104,17 +107,20 @@ func (e *Evdev) SetKeyboardGrab(on bool) error {
 			continue
 		}
 		if err := ioctl(f, eviocgrab, 1); err != nil {
+			// already grabbed by someone else (keyd, kanata, interception...):
+			// its virtual keyboard, which carries the keys, is grabbed instead
 			f.Close()
-			for _, k := range opened {
-				k.f.Close()
-			}
-			return fmt.Errorf("evdev: cannot grab keyboard %q: %w", nm, err)
+			busy = append(busy, fmt.Sprintf("%q: %v", nm, err))
+			continue
 		}
 		opened = append(opened, &evdevKbd{f: f, name: nm})
 	}
 	if len(opened) == 0 {
 		if denied {
 			return errors.New("evdev: no permission to read the keyboards in /dev/input (add the user to the 'input' group or install the udev rule)")
+		}
+		if len(busy) > 0 {
+			return fmt.Errorf("evdev: no keyboard could be captured (%s)", strings.Join(busy, "; "))
 		}
 		return errors.New("evdev: no keyboard found")
 	}

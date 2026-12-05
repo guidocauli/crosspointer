@@ -165,6 +165,11 @@ Un contesto è uno scenario di rete a sé: ha la propria configurazione (ruolo, 
 
 Ci può essere una sola sorgente. Il sorgente rifiuta chi si presenta a sua volta come sorgente, e un client rifiuta chi risponde come client. Inoltre il client si lega alla prima sorgente con cui si collega (identità, non solo indirizzo): se all'indirizzo configurato risponde un altro computer, la connessione è rifiutata con un messaggio esplicito. Cambiando `source_addr` il client si rilega alla nuova sorgente.
 
+## Risoluzione dei problemi
+
+- **Disconnessioni:** il log del client riporta il motivo dato dal sorgente (per esempio "replaced by a newer connection of the same computer": CrossPointer gira due volte su quel computer). Sullo stesso computer può girare una sola copia per configurazione: la GUI e il servizio `crosspointerd@...` insieme non partono, la seconda si ferma con un messaggio. Un errore momentaneo nell'iniettare mouse o tasti non chiude più la sessione.
+- **Tastiera:** il log del sorgente dice, per ogni client che si collega, se la tastiera lo segue e, se no, perché (opzione spenta sul sorgente o sul client, backend che non può catturare o digitare). Con evdev le tastiere già catturate da altri programmi (keyd, kanata...) vengono saltate e si cattura la loro tastiera virtuale.
+
 ## Limiti noti di questa versione
 
 - Niente clipboard né trascinamento di file; la tastiera è opzionale (vedi sotto).

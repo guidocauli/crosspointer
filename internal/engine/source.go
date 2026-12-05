@@ -67,14 +67,21 @@ type peer struct {
 	id, name, addr string
 	fp             string // pinned certificate fingerprint
 	keys           bool   // the peer accepts keystrokes
+	keysTold       bool   // the reason for not typing there was already logged
 
 	pc *proto.Conn
 	nc net.Conn
 }
 
 func (p *peer) send(t proto.Type, payload []byte) error {
-	_ = p.nc.SetWriteDeadline(time.Now().Add(6 * time.Second))
+	_ = p.nc.SetWriteDeadline(time.Now().Add(writeTimeout))
 	return p.pc.Write(t, payload)
+}
+
+// bye tells the peer why the source is closing the connection (best effort).
+func (p *peer) bye(reason string) {
+	_ = p.nc.SetWriteDeadline(time.Now().Add(time.Second))
+	_ = p.pc.Write(proto.TBye, []byte(reason))
 }
 
 // Source is the role of the computer with the physical mouse.
@@ -160,6 +167,7 @@ func (s *Source) Kick(id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if p := s.peers[id]; p != nil {
+		p.bye("removed from the trusted computers")
 		s.dropLocked(p)
 	}
 }
@@ -342,7 +350,7 @@ func (s *Source) onActivation(a input.Activation) {
 // Source is not shadowed by connections of the previous one).
 func (s *Source) closeAllLocked() {
 	for id, p := range s.peers {
-		_ = p.send(proto.TBye, nil)
+		p.bye("the source is shutting down")
 		_ = p.nc.Close()
 		delete(s.peers, id)
 	}
@@ -360,6 +368,7 @@ func (s *Source) keepalive(ctx context.Context) {
 			for _, p := range s.peers {
 				if s.o.Trusted != nil && p.fp != "" && !s.o.Trusted(p.fp) {
 					s.o.Logf.F("peer %s is no longer trusted: disconnected", p.name)
+					p.bye("no longer trusted")
 					s.dropLocked(p)
 					continue
 				}
@@ -445,6 +454,9 @@ func (s *Source) syncKeysLocked() {
 	if s.o.ShareKeyboard && s.owner != "" {
 		if p := s.peers[s.owner]; p != nil && p.keys {
 			want = true
+		} else if p != nil && !p.keysTold {
+			p.keysTold = true
+			s.o.Logf.F("keyboard: stays on this computer while the cursor is on %s (%s)", p.name, s.keyStatus(p))
 		}
 	}
 	if want == s.kgrab {
@@ -644,6 +656,7 @@ func (s *Source) handle(nc net.Conn) (herr error) {
 			return fmt.Errorf("node id %q is already used by another computer", p.id)
 		}
 		s.o.Logf.F("peer %s reconnected from %s: replacing the previous connection from %s (two copies of the client running with the same identity make the link flap)", p.name, p.addr, old.addr)
+		old.bye("replaced by a newer connection of the same computer from " + p.addr + " (is CrossPointer running twice there, e.g. the GUI and the crosspointerd service?)")
 		s.dropLocked(old)
 	}
 	s.peers[p.id] = p
@@ -657,7 +670,7 @@ func (s *Source) handle(nc net.Conn) (herr error) {
 	s.relayoutLocked()
 	s.pushLayoutLocked()
 	s.mu.Unlock()
-	s.o.Logf.F("peer %s connected (%s)", p.name, p.addr)
+	s.o.Logf.F("peer %s connected (%s), keyboard: %s", p.name, p.addr, s.keyStatus(p))
 	s.changed()
 
 	defer func() {
@@ -674,7 +687,7 @@ func (s *Source) handle(nc net.Conn) (herr error) {
 	}()
 
 	for {
-		_ = nc.SetReadDeadline(time.Now().Add(20 * time.Second))
+		_ = nc.SetReadDeadline(time.Now().Add(readTimeout))
 		t, b, err := pc.Read()
 		if err != nil {
 			return err
@@ -761,4 +774,17 @@ func mustJSON(v any) []byte {
 func (s *Source) shares() bool {
 	_, ok := s.o.Backend.(input.Keyboard)
 	return ok && s.o.ShareKeyboard
+}
+
+// keyStatus says in words whether keystrokes go to p, and if not why.
+func (s *Source) keyStatus(p *peer) string {
+	switch {
+	case !s.o.ShareKeyboard:
+		return "not shared (keyboard option off on the source)"
+	case !s.shares():
+		return "not shared (the input backend of the source cannot capture the keyboard)"
+	case !p.keys:
+		return "not accepted by " + p.name + " (keyboard option off there, or its backend cannot type)"
+	}
+	return "follows the cursor"
 }

@@ -28,6 +28,11 @@ type Callbacks struct {
 // Run starts the configured role and blocks until ctx ends or a fatal error occurs.
 // started, when not nil, receives the Runtime as soon as it exists.
 func Run(ctx context.Context, cfg *Config, cb Callbacks, started func(*Runtime)) error {
+	unlock, err := lockDir(cfg.Dir())
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	id, err := secure.LoadOrCreate(cfg.Dir(), cfg.Name)
 	if err != nil {
 		return err

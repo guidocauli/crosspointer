@@ -47,6 +47,8 @@ type Client struct {
 	pressed  map[input.Button]bool
 	keysDown map[uint16]bool // keys the source left pressed
 	keyErr   bool            // an injection error was already logged for this visit
+	injErr   bool            // a mouse injection error was already logged for this visit
+	nc       net.Conn        // current connection (for write deadlines)
 
 	startOnce sync.Once
 	startErr  error
@@ -108,7 +110,16 @@ func (c *Client) Run(ctx context.Context, nc net.Conn) error {
 		c.o.SourceID = sh.NodeID
 		c.o.OnSource(sh.NodeID)
 	}
-	c.o.Logf.F("connected to source %s", sh.Name)
+	kb := "off (keyboard option off here)"
+	switch {
+	case c.accepts() && sh.Keyboard:
+		kb = "the source types here while the cursor is here"
+	case c.accepts():
+		kb = "accepted here, but the source does not share it"
+	case c.o.AcceptKeyboard:
+		kb = "off (this input backend cannot type)"
+	}
+	c.o.Logf.F("connected to source %s, keyboard: %s", sh.Name, kb)
 	c.state(true, false)
 	defer c.state(false, false)
 	defer c.releaseAll()
@@ -116,10 +127,14 @@ func (c *Client) Run(ctx context.Context, nc net.Conn) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	go func() { <-ctx.Done(); nc.Close() }()
+	c.mu.Lock()
+	c.nc = nc
+	c.mu.Unlock()
 	go c.watch(ctx, pc)
+	go c.keepalive(ctx, pc)
 
 	for {
-		_ = nc.SetReadDeadline(time.Now().Add(30 * time.Second))
+		_ = nc.SetReadDeadline(time.Now().Add(readTimeout))
 		t, b, err := pc.Read()
 		if err != nil {
 			return err
@@ -155,7 +170,7 @@ func (c *Client) handle(t proto.Type, b []byte) error {
 			c.o.Logf.F("warp: %v", err)
 		}
 		c.mu.Lock()
-		c.active, c.armed, c.moves, c.keyErr = true, false, nil, false
+		c.active, c.armed, c.moves, c.keyErr, c.injErr = true, false, nil, false, false
 		c.mu.Unlock()
 		c.state(true, true)
 	case proto.TLeave:
@@ -172,7 +187,7 @@ func (c *Client) handle(t proto.Type, b []byte) error {
 		c.mu.Lock()
 		c.noteMotion(v[0], v[1], time.Now())
 		c.mu.Unlock()
-		return c.o.Backend.Move(v[0], v[1])
+		c.injected("move", c.o.Backend.Move(v[0], v[1]))
 	case proto.TButton:
 		if len(b) != 2 {
 			return fmt.Errorf("bad button frame")
@@ -185,13 +200,18 @@ func (c *Client) handle(t proto.Type, b []byte) error {
 			delete(c.pressed, btn)
 		}
 		c.mu.Unlock()
-		return c.o.Backend.Press(btn, down)
+		c.injected("button", c.o.Backend.Press(btn, down))
 	case proto.TScroll:
 		v, err := proto.ParseInts(b, 2)
 		if err != nil {
 			return err
 		}
-		return c.o.Backend.Wheel(v[0], v[1])
+		c.injected("wheel", c.o.Backend.Wheel(v[0], v[1]))
+	case proto.TBye:
+		if len(b) > 0 {
+			return fmt.Errorf("the source closed the connection: %s", b)
+		}
+		return fmt.Errorf("the source closed the connection")
 	case proto.TKey:
 		code, down, err := proto.ParseKey(b)
 		if err != nil {
@@ -252,17 +272,11 @@ func (c *Client) releaseAll() {
 // watch sends keepalives and reports when the cursor pushes against an edge.
 func (c *Client) watch(ctx context.Context, pc *proto.Conn) {
 	tick := time.NewTicker(c.o.Tick)
-	ping := time.NewTicker(2 * time.Second)
 	defer tick.Stop()
-	defer ping.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ping.C:
-			if pc.Write(proto.TPing, nil) != nil {
-				return
-			}
 		case <-tick.C:
 			c.mu.Lock()
 			if !c.active || c.layout == nil {
@@ -277,7 +291,7 @@ func (c *Client) watch(ctx context.Context, pc *proto.Conn) {
 			send := c.edgePush(x, y, time.Now())
 			c.mu.Unlock()
 			if send != nil {
-				if pc.Write(proto.TEdge, proto.Ints(x, y, int(*send))) != nil {
+				if c.write(pc, proto.TEdge, proto.Ints(x, y, int(*send))) != nil {
 					return
 				}
 			}
@@ -369,4 +383,61 @@ func dirVec(d geom.Dir) (int, int) {
 func (c *Client) accepts() bool {
 	_, ok := c.o.Backend.(input.Keyboard)
 	return ok && c.o.AcceptKeyboard
+}
+
+// Timeouts of a session. A peer that sends nothing for readTimeout is gone;
+// both sides ping every couple of seconds, so this only trips on a dead link.
+const (
+	readTimeout  = 45 * time.Second
+	writeTimeout = 15 * time.Second
+)
+
+// write sends a frame with a deadline, so a stuck link cannot block forever.
+func (c *Client) write(pc *proto.Conn, t proto.Type, b []byte) error {
+	c.mu.Lock()
+	nc := c.nc
+	c.mu.Unlock()
+	if nc != nil {
+		_ = nc.SetWriteDeadline(time.Now().Add(writeTimeout))
+	}
+	return pc.Write(t, b)
+}
+
+// keepalive pings the source on its own goroutine: a slow backend call in the
+// position watcher must never starve it.
+func (c *Client) keepalive(ctx context.Context, pc *proto.Conn) {
+	t := time.NewTicker(2 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if err := c.write(pc, proto.TPing, nil); err != nil {
+				c.o.Logf.F("keepalive: %v", err)
+				c.mu.Lock()
+				nc := c.nc
+				c.mu.Unlock()
+				if nc != nil {
+					_ = nc.Close() // the reader notices and the client reconnects
+				}
+				return
+			}
+		}
+	}
+}
+
+// injected reports an input injection error without ending the session: a
+// backend hiccup must not disconnect the computers. Logged once per visit.
+func (c *Client) injected(what string, err error) {
+	if err == nil || err == input.ErrUnsupported {
+		return
+	}
+	c.mu.Lock()
+	first := !c.injErr
+	c.injErr = true
+	c.mu.Unlock()
+	if first {
+		c.o.Logf.F("%s: %v (the session goes on)", what, err)
+	}
 }
