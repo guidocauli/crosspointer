@@ -1,0 +1,154 @@
+# CrossPointer - Guido Cauli <guido.cauli@gmail.com>
+#
+# Compiles CrossPointer for Linux, Windows and macOS and drafts a GitHub
+# release with the packages and their checksums. Nothing is published: the
+# release stays a draft until you review it and press "Publish".
+#
+# Run it by pushing a tag (git tag -a v2026.12.2 -m "CrossPointer 2026.12.2" &&
+# git push origin v2026.12.2) or by hand from the Actions tab, giving the tag.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to build and draft, e.g. v2026.12.2 (created on the selected branch if it does not exist)"
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  TAG: ${{ github.event.inputs.tag || github.ref_name }}
+
+jobs:
+  check:
+    name: Check and test
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Version in the code matches the tag
+        id: v
+        run: |
+          version="${TAG#v}"
+          code=$(sed -n 's/.*Version = "\(.*\)"/\1/p' internal/app/config.go | head -1)
+          if [ "$code" != "$version" ]; then
+            echo "::error::internal/app/config.go says $code but the tag is $TAG"; exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Build dependencies of the GUI
+        run: sudo apt-get update && sudo apt-get install -y libgl1-mesa-dev xorg-dev xvfb libxkbcommon-dev pkg-config
+      - run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+      - run: go vet ./...
+      - run: xvfb-run -a go test -race -count=1 ./...
+
+  build:
+    name: ${{ matrix.os_name }} ${{ matrix.arch }}
+    needs: check
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os_name: linux,   arch: amd64, runner: ubuntu-latest,    ext: ""}
+          - {os_name: linux,   arch: arm64, runner: ubuntu-24.04-arm, ext: ""}
+          - {os_name: windows, arch: amd64, runner: windows-latest,   ext: ".exe"}
+          - {os_name: macos,   arch: arm64, runner: macos-14,         ext: ""}
+          - {os_name: macos,   arch: amd64, runner: macos-15-intel,   ext: ""}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Linux build dependencies
+        if: matrix.os_name == 'linux'
+        run: sudo apt-get update && sudo apt-get install -y libgl1-mesa-dev xorg-dev libxkbcommon-dev pkg-config
+      - name: Build
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+          EXT: ${{ matrix.ext }}
+        run: |
+          pkg="crosspointer-$VERSION-${{ matrix.os_name }}-${{ matrix.arch }}"
+          mkdir -p "dist/$pkg"
+          flags="-s -w"
+          gui_flags="$flags"
+          [ "${{ matrix.os_name }}" = windows ] && gui_flags="$flags -H=windowsgui"
+          CGO_ENABLED=1 go build -trimpath -ldflags "$flags" -o "dist/$pkg/crosspointerd$EXT" ./cmd/crosspointerd
+          CGO_ENABLED=1 go build -trimpath -ldflags "$gui_flags" -o "dist/$pkg/crosspointer$EXT" ./cmd/crosspointer
+          cp LICENSE README.md "dist/$pkg/"
+          if [ "${{ matrix.os_name }}" = linux ]; then
+            cp packaging/70-crosspointer.rules "dist/$pkg/"
+          fi
+          "dist/$pkg/crosspointerd$EXT" version
+          cd dist
+          if [ "${{ matrix.os_name }}" = linux ]; then
+            tar czf "$pkg.tar.gz" "$pkg"
+          elif [ "${{ matrix.os_name }}" = windows ]; then
+            7z a -tzip "$pkg.zip" "$pkg" >/dev/null
+          else
+            zip -qr "$pkg.zip" "$pkg"
+          fi
+          rm -rf "$pkg"
+          ls -la
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pkg-${{ matrix.os_name }}-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+
+  draft:
+    name: Draft the release
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: pkg-*
+          path: assets
+          merge-multiple: true
+      - name: Source tarball and checksums
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          git archive --format=tar.gz --prefix="crosspointer-$VERSION/" -o "assets/crosspointer-$VERSION-src.tar.gz" HEAD
+          cd assets
+          sha256sum * > SHA256SUMS
+          cat SHA256SUMS
+      - name: Draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          cat > notes.md <<NOTES
+          # CrossPointer $VERSION - Guido Cauli <guido.cauli@gmail.com>
+
+          Shares one mouse (and, if you want, the keyboard) between computers on different systems as a single extended desktop.
+
+          ## Packages
+          - \`crosspointer-$VERSION-linux-{amd64,arm64}.tar.gz\`: GUI (\`crosspointer\`) and daemon (\`crosspointerd\`), with the udev rule for evdev/uinput (see the README).
+          - \`crosspointer-$VERSION-windows-amd64.zip\`: GUI (\`crosspointer.exe\`) and daemon (\`crosspointerd.exe\`).
+          - \`crosspointer-$VERSION-macos-{arm64,amd64}.zip\`: GUI and daemon; grant Accessibility and Input Monitoring on first run.
+          - \`crosspointer-$VERSION-src.tar.gz\`: sources. \`SHA256SUMS\`: checksums of every file.
+
+          ## Changes
+          NOTES
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release delete "$TAG" --yes   # an older draft of the same tag
+          fi
+          gh release create "$TAG" assets/* --draft \
+            --title "CrossPointer $VERSION" --notes-file notes.md --generate-notes \
+            --target "${{ github.sha }}"
+          echo "Draft ready: review and publish it from the Releases page." >> "$GITHUB_STEP_SUMMARY"
