@@ -32,8 +32,9 @@ const (
 	TButton Type = 6  // uint8 button, uint8 down
 	TScroll Type = 7  // int32 dx, dy in 1/120 notch units
 	TEdge   Type = 8  // int32 x, y, dir: owner node's cursor pushed against an edge
-	TPing   Type = 9  // keepalive
+	TPing   Type = 9  // keepalive; a payload, if any, is echoed in a TPong
 	TBye    Type = 10 // orderly shutdown
+	TPong   Type = 12 // answer to a TPing with a payload (to measure the round trip)
 	TKey    Type = 11 // uint16 key code (Linux evdev, big-endian), uint8 down: keyboard event
 )
 

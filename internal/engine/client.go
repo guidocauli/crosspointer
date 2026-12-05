@@ -51,6 +51,7 @@ type Client struct {
 	keyErr   bool            // an injection error was already logged for this visit
 	injErr   bool            // a mouse injection error was already logged for this visit
 	nc       net.Conn        // current connection (for write deadlines)
+	pc       *proto.Conn
 
 	startMu sync.Mutex
 	started bool
@@ -133,7 +134,7 @@ func (c *Client) Run(ctx context.Context, nc net.Conn) error {
 	defer cancel()
 	go func() { <-ctx.Done(); nc.Close() }()
 	c.mu.Lock()
-	c.nc = nc
+	c.nc, c.pc = nc, pc
 	c.mu.Unlock()
 	go c.watch(ctx, pc)
 	go c.keepalive(ctx, pc)
@@ -216,6 +217,16 @@ func (c *Client) handle(t proto.Type, b []byte) error {
 			return err
 		}
 		c.inj.do(func() { c.injected("wheel", c.o.Backend.Wheel(v[0], v[1])) })
+	case proto.TPing:
+		if len(b) > 0 { // the source measures the round trip: answer at once
+			c.mu.Lock()
+			pc := c.pc
+			c.mu.Unlock()
+			if pc != nil {
+				_ = c.write(pc, proto.TPong, b)
+			}
+		}
+		return nil
 	case proto.TBye:
 		if len(b) > 0 {
 			return fmt.Errorf("the source closed the connection: %s", b)

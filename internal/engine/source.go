@@ -11,6 +11,7 @@ package engine
 import (
 	"context"
 	"crypto/tls"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -74,9 +75,10 @@ type PeerInfo struct {
 
 type peer struct {
 	id, name, addr string
-	fp             string // pinned certificate fingerprint
-	keys           bool   // the peer accepts keystrokes
-	keysTold       bool   // the reason for not typing there was already logged
+	fp             string    // pinned certificate fingerprint
+	keys           bool      // the peer accepts keystrokes
+	keysTold       bool      // the reason for not typing there was already logged
+	slowTold       time.Time // when a slow link to it was last reported
 
 	pc *proto.Conn
 	nc net.Conn
@@ -382,7 +384,9 @@ func (s *Source) keepalive(ctx context.Context) {
 					s.dropLocked(p)
 					continue
 				}
-				if err := p.send(proto.TPing, nil); err != nil {
+				stamp := make([]byte, 8)
+				binary.BigEndian.PutUint64(stamp, uint64(time.Now().UnixNano()))
+				if err := p.send(proto.TPing, stamp); err != nil {
 					s.o.Logf.F("ping %s: %v", p.name, err)
 					s.dropLocked(p)
 				}
@@ -524,42 +528,68 @@ func (s *Source) dropLocked(p *peer) {
 }
 
 // forward relays captured events to the node that owns the cursor.
+// motionEvery is the shortest interval between two motion frames: the mouse can
+// report 1000 times a second, and as many tiny packets make a queue on Wi-Fi
+// (the cursor jerks and a key release arriving late makes the key repeat on
+// the client). 250 a second is still faster than any screen.
+const motionEvery = 4 * time.Millisecond
+
 func (s *Source) forward(ctx context.Context) {
 	ev := s.o.Backend.Events()
-	var pending *input.Event
-	for {
-		var e input.Event
-		if pending != nil {
-			e, pending = *pending, nil
-		} else {
-			select {
-			case <-ctx.Done():
-				return
-			case e = <-ev:
+	var (
+		mdx, mdy int       // motion not sent yet
+		lastSend time.Time // of the last motion frame
+		timer    = time.NewTimer(time.Hour)
+		armed    bool
+	)
+	timer.Stop()
+	flush := func() { // under s.mu: send the motion kept back
+		if mdx == 0 && mdy == 0 {
+			return
+		}
+		if p := s.peers[s.owner]; s.owner != "" && p != nil {
+			if err := p.send(proto.TMotion, proto.Ints(mdx, mdy)); err != nil {
+				s.o.Logf.F("send to %s: %v", p.name, err)
+				s.dropLocked(p)
 			}
 		}
-		if e.Kind == input.Motion || e.Kind == input.Scroll {
-			// coalesce consecutive events of the same kind
-		drain:
-			for {
-				select {
-				case n := <-ev:
-					if n.Kind == e.Kind {
-						e.DX += n.DX
-						e.DY += n.DY
-					} else {
-						nn := n
-						pending = &nn
-						break drain
-					}
-				default:
-					break drain
-				}
-			}
+		mdx, mdy = 0, 0
+		lastSend = time.Now()
+	}
+	for {
+		var e input.Event
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+			armed = false
+			s.mu.Lock()
+			flush()
+			s.mu.Unlock()
+			continue
+		case e = <-ev:
 		}
 		s.mu.Lock()
 		p := s.peers[s.owner]
 		if s.owner == "" || p == nil {
+			mdx, mdy = 0, 0
+			s.mu.Unlock()
+			continue
+		}
+		if e.Kind == input.Motion {
+			mdx += e.DX
+			mdy += e.DY
+			if wait := motionEvery - time.Since(lastSend); wait <= 0 {
+				flush()
+			} else if !armed {
+				armed = true
+				timer.Reset(wait)
+			}
+			s.mu.Unlock()
+			continue
+		}
+		flush() // anything else goes after the motion that came before it
+		if s.peers[s.owner] != p {
 			s.mu.Unlock()
 			continue
 		}
@@ -583,8 +613,6 @@ func (s *Source) forward(ctx context.Context) {
 			if p.keys {
 				err = p.send(proto.TKey, proto.Key(e.Key, e.Down))
 			}
-		case input.Motion:
-			err = p.send(proto.TMotion, proto.Ints(e.DX, e.DY))
 		case input.Scroll:
 			err = p.send(proto.TScroll, proto.Ints(e.DX, e.DY))
 		case input.ButtonEvent:
@@ -709,6 +737,10 @@ func (s *Source) handle(nc net.Conn) (herr error) {
 				return err
 			}
 			s.onEdge(p, v[0], v[1], geom.Dir(v[2]))
+		case proto.TPong:
+			if len(b) == 8 {
+				s.roundTrip(p, time.Since(time.Unix(0, int64(binary.BigEndian.Uint64(b)))))
+			}
 		case proto.TBye:
 			return nil
 		}
@@ -804,4 +836,25 @@ func (s *Source) keyStatus(p *peer) string {
 		return "not accepted by " + p.name + " (keyboard option off there, or its backend cannot type)"
 	}
 	return "follows the cursor"
+}
+
+// slowLink is the round trip from which the link is reported as slow: past it
+// the cursor jerks and a key may repeat on the client before its release arrives.
+const slowLink = 80 * time.Millisecond
+
+// roundTrip records the measured round trip to p.
+func (s *Source) roundTrip(p *peer, rtt time.Duration) {
+	s.o.Logf.D(s.o.Debug, "round trip to %s: %v", p.name, rtt.Round(100*time.Microsecond))
+	if rtt < slowLink {
+		return
+	}
+	s.mu.Lock()
+	tell := time.Since(p.slowTold) > 5*time.Minute
+	if tell {
+		p.slowTold = time.Now()
+	}
+	s.mu.Unlock()
+	if tell {
+		s.o.Logf.F("slow link to %s: round trip %v (Wi-Fi or a busy network?): the cursor may jerk and keys may repeat there", p.name, rtt.Round(time.Millisecond))
+	}
 }

@@ -180,6 +180,10 @@ Ci può essere una sola sorgente. Il sorgente rifiuta chi si presenta a sua volt
 
 Il log normale riporta collegamenti, scollegamenti, stato della tastiera ed errori. I passaggi del cursore tra i computer compaiono solo in modalità debug: opzione «Debug» nelle Opzioni avanzate della GUI, `crosspointerd config set debug on`, `crosspointerd -debug source|client` oppure `CROSSPOINTER_DEBUG=1`.
 
+## Rete lenta
+
+I movimenti del mouse partono al massimo ogni 4 ms (sommati), mentre tasti, pulsanti e rotella partono subito: un mouse a 1000 Hz non diventa 1000 pacchetti al secondo. La sorgente misura il tempo di andata e ritorno verso ogni client (ogni 5 secondi; in debug lo scrive nel log) e, se supera 80 ms, avvisa: su un collegamento così il cursore scatta, e con Wayland un tasto può ripetersi sul client perché il rilascio arriva dopo che l'applicazione ha cominciato a ripeterlo. Meglio il cavo o una Wi-Fi senza risparmio energetico.
+
 ## Limiti noti di questa versione
 
 - Niente clipboard né trascinamento di file; la tastiera è opzionale (vedi sotto).
