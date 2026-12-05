@@ -1,0 +1,180 @@
+package app
+
+import (
+	"net"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func envOf(cidr, ssid string) NetEnv {
+	ip, n, _ := net.ParseCIDR(cidr)
+	return NetEnv{Nets: []*net.IPNet{{IP: ip, Mask: n.Mask}}, SSID: ssid}
+}
+
+func TestContextsLifecycle(t *testing.T) {
+	root := t.TempDir()
+	c, err := LoadContexts(root)
+	if err != nil || c.Active != DefaultContext || len(c.Items) != 1 {
+		t.Fatalf("fresh: %+v %v", c, err)
+	}
+	d, _ := c.Dir(DefaultContext)
+	if d != root {
+		t.Fatalf("default context must be the root dir, got %s", d)
+	}
+	cfg, _ := LoadConfig(root)
+	cfg.Role, cfg.SourceAddr, cfg.Keyboard = RoleSource, "10.0.0.1:24800", true
+	cfg.SourceID = "pin"
+	_ = cfg.Save()
+
+	if err := c.Create("Ufficio", DefaultContext); err != nil {
+		t.Fatal(err)
+	}
+	if c.Create("ufficio", "") == nil || c.Create("default", "") == nil || c.Create("../x", "") == nil {
+		t.Fatal("duplicate / reserved / invalid names must be refused")
+	}
+	od, _ := c.Dir("Ufficio")
+	if od != filepath.Join(root, "contexts", "Ufficio") {
+		t.Fatal(od)
+	}
+	oc, _ := LoadConfig(od)
+	if oc.Role != RoleSource || !oc.Keyboard || oc.SourceID != "" || oc.NodeID == cfg.NodeID {
+		t.Fatalf("copy must keep settings but not identity: %+v", oc)
+	}
+
+	if err := c.Use("Ufficio"); err != nil {
+		t.Fatal(err)
+	}
+	c2, _ := LoadContexts(root)
+	if c2.Active != "Ufficio" {
+		t.Fatal("active context not saved")
+	}
+	if c2.Remove("Ufficio") == nil || c2.Remove(DefaultContext) == nil {
+		t.Fatal("active/default must not be removable")
+	}
+	if err := c2.Rename("Ufficio", "Casa"); err != nil || c2.Active != "Casa" {
+		t.Fatalf("rename: %v %s", err, c2.Active)
+	}
+	if _, err := os.Stat(filepath.Join(root, "contexts", "Casa")); err != nil {
+		t.Fatal(err)
+	}
+	_ = c2.Use(DefaultContext)
+	if err := c2.Remove("Casa"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "contexts", "Casa")); !os.IsNotExist(err) {
+		t.Fatal("directory should be gone")
+	}
+}
+
+func TestContextRulesAndResolve(t *testing.T) {
+	root := t.TempDir()
+	c, _ := LoadContexts(root)
+	_ = c.Create("Lab", "")
+	_ = c.Create("Casa", "")
+	if err := c.SetRule("Lab", []string{"10.1.0.0/16"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SetRule("Casa", nil, []string{"MiaWiFi"}); err != nil {
+		t.Fatal(err)
+	}
+	if c.SetRule("Lab", []string{"nonsense"}, nil) == nil {
+		t.Fatal("bad CIDR accepted")
+	}
+	if got := c.Match(envOf("10.1.4.7/24", "")); got != "Lab" {
+		t.Fatalf("lab: %q", got)
+	}
+	if got := c.Match(envOf("192.168.0.5/24", "miawifi")); got != "Casa" {
+		t.Fatalf("casa: %q", got)
+	}
+	if got := c.Match(envOf("172.16.0.2/24", "")); got != "" {
+		t.Fatalf("no match expected: %q", got)
+	}
+	name, err := c.Resolve("", envOf("10.1.4.7/24", ""))
+	if err != nil || name != "Lab" {
+		t.Fatalf("resolve by network: %q %v", name, err)
+	}
+	if name, _ = c.Resolve("Casa", envOf("10.1.4.7/24", "")); name != "Casa" {
+		t.Fatal("pinned context must win")
+	}
+	if _, err := c.Resolve("nope", NetEnv{}); err == nil {
+		t.Fatal("unknown pinned context accepted")
+	}
+	c.NoAuto = true
+	c.Active = "Casa"
+	if name, _ = c.Resolve("", envOf("10.1.4.7/24", "")); name != "Casa" {
+		t.Fatal("auto switching is off")
+	}
+}
+
+func TestWatchContexts(t *testing.T) {
+	root := t.TempDir()
+	c, _ := LoadContexts(root)
+	_ = c.Create("Lab", "")
+	_ = c.SetRule("Lab", []string{"10.1.0.0/16"}, nil)
+
+	// 1) another process changes the active context
+	stop := make(chan struct{})
+	res := make(chan string, 1)
+	go func() {
+		res <- WatchContexts(stop, root, "", DefaultContext, 10*time.Millisecond, func() NetEnv { return NetEnv{} })
+	}()
+	time.Sleep(30 * time.Millisecond)
+	c2, _ := LoadContexts(root)
+	_ = c2.Use("Lab")
+	select {
+	case n := <-res:
+		if n != "Lab" {
+			t.Fatalf("got %q", n)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("no switch")
+	}
+
+	// 2) the network changes to one that fits another context
+	c3, _ := LoadContexts(root)
+	_ = c3.Use(DefaultContext)
+	var cur NetEnv = envOf("192.168.1.9/24", "")
+	var mu = make(chan NetEnv, 1)
+	mu <- cur
+	get := func() NetEnv {
+		select {
+		case e := <-mu:
+			mu <- e
+			return e
+		}
+	}
+	go func() { res <- WatchContexts(stop, root, "", DefaultContext, 10*time.Millisecond, get) }()
+	time.Sleep(30 * time.Millisecond)
+	<-mu
+	mu <- envOf("10.1.9.9/24", "")
+	select {
+	case n := <-res:
+		if n != "Lab" {
+			t.Fatalf("network switch got %q", n)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("no switch on network change")
+	}
+
+	// 3) pinned: never switches
+	go func() { res <- WatchContexts(stop, root, "Lab", "Lab", 10*time.Millisecond, nil) }()
+	time.Sleep(50 * time.Millisecond)
+	close(stop)
+	if n := <-res; n != "" {
+		t.Fatalf("pinned watcher returned %q", n)
+	}
+}
+
+func TestSSIDParsers(t *testing.T) {
+	if parseNmcliSSID("no:Other\nyes:Casa\\:5G\n") != "Casa:5G" {
+		t.Fatal("nmcli")
+	}
+	if parseMacSSID("Current Wi-Fi Network: Lab") != "Lab" {
+		t.Fatal("mac")
+	}
+	if parseNetshSSID("    Name : Wi-Fi\n    SSID                   : Ufficio\n    BSSID : aa") != "Ufficio" {
+		t.Fatal("netsh")
+	}
+}

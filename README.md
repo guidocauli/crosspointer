@@ -146,6 +146,15 @@ La tastiera del sorgente segue il mouse: i tasti vanno al computer in cui si tro
 - Notifiche: collegamento e perdita della sorgente (client), computer che si collegano o si scollegano (sorgente) ed errori di avvio. Si inviano sul bus D-Bus di sessione (`org.freedesktop.Notifications`) su Linux e con il sistema su Windows e macOS; si disattivano dalla scheda Stato.
 - Linux: serve un desktop che ospiti le icone (StatusNotifier: KDE, Cinnamon, XFCE, Niri con waybar/tray, GNOME con l'estensione AppIndicator). Se non c'è, il programma lo rileva: la finestra non si nasconde e chiuderla esce, così non resta irraggiungibile.
 
+## Contesti
+
+Un contesto è uno scenario di rete a sé: ha la propria configurazione (ruolo, indirizzi, porte, tastiera, backend, schermo), la propria **identità** (certificato: un contesto non rivela agli altri la sua impronta), i propri computer associati e la propria disposizione. Se ne può avere quanti si vuole, ma ne è attivo **uno solo** alla volta, sia come sorgente sia come client. Il nome è solo un'etichetta locale: sorgente e client scelgono liberamente il proprio. Il contesto `default` è la cartella di configurazione di sempre, quindi un'installazione esistente continua a funzionare; gli altri stanno in `contexts/NOME`.
+
+- GUI: selettore «Contesto» in alto, «Gestisci contesti...» (nuovo, rinomina, elimina, regola di rete) e sottomenu «Contesto» nel tray. Cambiando contesto la condivisione in corso si ferma e riparte nel nuovo; un contesto nuovo apre la configurazione guidata, perché non ha ancora computer associati.
+- Riga di comando: `crosspointerd context list|current|new NOME [DA]|use NOME|rename|remove`; `-context NOME` (o `CROSSPOINTER_CONTEXT`) fissa un contesto per quell'esecuzione. Un demone o una GUI già in funzione seguono `context use` da soli (entro pochi secondi).
+- Cambio automatico: `crosspointerd context rule NOME net=192.168.1.0/24 ssid=Ufficio` (senza argomenti usa la rete attuale). Il contesto si attiva da solo all'avvio e quando la rete cambia; si disattiva con `context auto off` o dalla GUI. Con `-context` il cambio automatico è disattivato. L'SSID si legge con `nmcli`/`iwgetid` (Linux), `networksetup` (macOS) o `netsh` (Windows).
+- Il contesto attivo non si può eliminare né rinominare; eliminare un contesto cancella anche la sua identità e i suoi computer associati.
+
 ## Più client e scollegamenti
 
 - Si possono associare quanti client si vuole: l'associazione si ripete per ciascuno (GUI: scheda «Computer»; CLI: `pair listen` sul sorgente e `pair connect` sul client). Ogni nuovo client si dispone a destra dei precedenti, poi lo si sposta nell'editor della disposizione.
