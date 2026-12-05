@@ -167,3 +167,7 @@ Selezionato in automatico su sessioni Wayland GNOME/KDE (o con `-backend portal`
 - Al primo avvio il sistema chiede il permesso con una finestra di dialogo.
 
 Test: `go test ./internal/ei ./internal/input -run 'Portal|Sender|Receiver'` (richiede gcc, libeis e dbus-daemon, altrimenti i test vengono saltati).
+
+## Licenza
+
+CrossPointer - Guido Cauli <guido.cauli@gmail.com>. Software libero, distribuito con licenza GNU GPL versione 3 (vedi `LICENSE`).
