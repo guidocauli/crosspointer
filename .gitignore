@@ -1,4 +1,4 @@
-crosspointer
-crosspointerd
+/crosspointer
+/crosspointerd
 *.exe
 dist/

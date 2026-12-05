@@ -1,0 +1,729 @@
+// crosspointer - Guido Cauli <guido.cauli@gmail.com>
+//
+// Graphical front end of CrossPointer: share one mouse between computers as if
+// their screens were a single extended desktop.
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"fyne.io/fyne/v2"
+	fyneapp "fyne.io/fyne/v2/app"
+	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/dialog"
+	"fyne.io/fyne/v2/widget"
+
+	mdapp "github.com/guidocauli/crosspointer/internal/app"
+	"github.com/guidocauli/crosspointer/internal/engine"
+	"github.com/guidocauli/crosspointer/internal/geom"
+	"github.com/guidocauli/crosspointer/internal/secure"
+)
+
+type ui struct {
+	cfg     *mdapp.Config
+	cx      *mdapp.Contexts
+	ctxName string
+	pinned  string // --context NAME: no switching by network or by other processes
+	swMu    sync.Mutex
+	quitCh  chan struct{}
+	quitOne sync.Once
+	ctxSel  *widget.Select
+	ctxNote *widget.Label
+	trayCtx *fyne.MenuItem
+	win     fyne.Window
+	app     fyne.App
+	wiz     *wizard
+	conn    atomic.Bool
+
+	trayMenu  *fyne.Menu
+	trayRun   *fyne.MenuItem
+	hintShown atomic.Bool
+	seen      map[string]string // peers connected at the last refresh (id -> name)
+
+	mu     sync.Mutex
+	cancel context.CancelFunc
+	done   chan struct{}
+	rt     *mdapp.Runtime
+	log    []string
+
+	role       *widget.RadioGroup
+	name       *widget.Entry
+	listen     *widget.Entry
+	sourceAddr *widget.Entry
+	backend    *widget.Select
+	keyboard   *widget.Check
+	optMin     *widget.Check
+	optAuto    *widget.Check
+	optNotify  *widget.Check
+	screen     *widget.Entry
+	startBtn   *widget.Button
+	status     *widget.Label
+	peers      *selText
+	logBox     *selText
+	lv         *layoutView
+	layoutNote *widget.Label
+	pairAddr   *widget.Entry
+	pairStatus *selText
+	trustList  *widget.List
+	hosts      []mdapp.HostView
+	selfInfo   *selText
+	reachLabel *selText
+	selfNet    *selText
+	pairReach  *selText
+}
+
+func main() {
+	root, err := mdapp.Dir()
+	if err != nil {
+		panic(err)
+	}
+	cx, err := mdapp.LoadContexts(root)
+	if err != nil {
+		panic(err)
+	}
+	pinned := os.Getenv("CROSSPOINTER_CONTEXT")
+	for i, a := range os.Args[1:] {
+		if (a == "--context" || a == "-context") && i+2 < len(os.Args) {
+			pinned = os.Args[i+2]
+		}
+	}
+	cname, err := cx.Resolve(pinned, mdapp.CurrentNet())
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "crosspointer:", err)
+		os.Exit(1)
+	}
+	dir, err := cx.Dir(cname)
+	if err != nil {
+		panic(err)
+	}
+	cfg, err := mdapp.LoadConfig(dir)
+	if err != nil {
+		panic(err)
+	}
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "id":
+			id, err := secure.LoadOrCreate(dir, cfg.Name)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "crosspointer:", err)
+				os.Exit(1)
+			}
+			fmt.Printf("%s\nname:        %s\nfingerprint: %s\naddresses:   %s\n", mdapp.Banner(), cfg.Name, id.Fingerprint, strings.Join(mdapp.LocalIPs(), ", "))
+			return
+		case "version", "-version", "--version":
+			fmt.Println(mdapp.Banner())
+			return
+		}
+	}
+	minimized := cfg.StartMinimized
+	for _, a := range os.Args[1:] {
+		if a == "--minimized" || a == "-m" {
+			minimized = true
+		}
+	}
+	a := fyneapp.NewWithID("it.guidocauli.crosspointer")
+	w := a.NewWindow(mdapp.Banner())
+	a.SetIcon(appIcon())
+	u := &ui{cfg: cfg, win: w, app: a, seen: map[string]string{}, cx: cx, ctxName: cname, pinned: pinned, quitCh: make(chan struct{})}
+	w.SetContent(container.NewBorder(u.ctxHeader(), nil, nil, nil, u.build()))
+	u.syncContextUI()
+	go u.watchContexts()
+	w.Resize(fyne.NewSize(860, 600))
+	w.SetOnClosed(func() { u.closeQuit(); u.stop() })
+	hasTray := u.setupTray()
+	firstRun := false
+	if tr, err := secure.LoadTrust(dir); err == nil && len(tr.List()) == 0 {
+		firstRun = true
+		time.AfterFunc(400*time.Millisecond, func() { fyne.Do(u.openWizard) }) // first run: nobody paired yet
+	}
+	if cfg.AutoRun && !firstRun {
+		a.Lifecycle().SetOnStarted(func() { u.start() })
+	}
+	if minimized && hasTray && !firstRun {
+		a.Run() // the window stays in the tray until «Mostra CrossPointer»
+		return
+	}
+	w.ShowAndRun()
+}
+
+// keyboardLabel words the keyboard option for the chosen role.
+func (u *ui) keyboardLabel() {
+	if strings.HasPrefix(u.role.Selected, "Sorgente") {
+		u.keyboard.Text = "Condividi la tastiera con il computer dove si trova il mouse"
+	} else {
+		u.keyboard.Text = "Accetta la tastiera della sorgente (digita su questo computer)"
+	}
+	u.keyboard.Refresh()
+}
+
+func (u *ui) build() fyne.CanvasObject {
+	u.status = widget.NewLabel("Fermo")
+	u.peers = newSelText()
+
+	u.role = widget.NewRadioGroup([]string{"Sorgente (ha il mouse)", "Client (riceve il cursore)"}, nil)
+	if u.cfg.Role == mdapp.RoleSource {
+		u.role.SetSelected("Sorgente (ha il mouse)")
+	} else {
+		u.role.SetSelected("Client (riceve il cursore)")
+	}
+	u.name = widget.NewEntry()
+	u.name.SetText(u.cfg.Name)
+	u.listen = widget.NewEntry()
+	u.listen.SetText(u.cfg.Listen)
+	u.sourceAddr = widget.NewEntry()
+	u.sourceAddr.SetText(u.cfg.SourceAddr)
+	u.sourceAddr.SetPlaceHolder("indirizzo IP della sorgente, es. 192.168.1.20:24800")
+	u.backend = widget.NewSelect([]string{"auto", "x11", "evdev", "ion", "portal"}, nil)
+	u.backend.SetSelected(u.cfg.Backend)
+	u.screen = widget.NewEntry()
+	u.screen.SetText(u.cfg.Screen)
+	u.screen.SetPlaceHolder("es. 1920x1080 (solo Wayland senza adattatore)")
+	u.keyboard = widget.NewCheck("", nil)
+	u.keyboard.SetChecked(u.cfg.Keyboard)
+	opt := func(text string, on bool, set func(bool)) *widget.Check {
+		c := widget.NewCheck(text, func(v bool) { set(v); _ = u.cfg.Save() })
+		c.SetChecked(on)
+		return c
+	}
+	u.optMin = opt("Parti ridotto nell'area di notifica (tray)", u.cfg.StartMinimized, func(v bool) { u.cfg.StartMinimized = v })
+	u.optAuto = opt("Avvia la condivisione all'apertura", u.cfg.AutoRun, func(v bool) { u.cfg.AutoRun = v })
+	u.optNotify = opt("Mostra notifiche sul desktop (collegamenti e errori)", !u.cfg.NoNotify, func(v bool) { u.cfg.NoNotify = !v })
+	u.role.OnChanged = func(string) { u.keyboardLabel() }
+	u.keyboardLabel()
+	u.startBtn = widget.NewButton("Avvia", u.toggle)
+
+	form := widget.NewForm(
+		widget.NewFormItem("Ruolo", u.role),
+		widget.NewFormItem("Nome del computer", u.name),
+		widget.NewFormItem("Porta di ascolto (solo sorgente)", u.listen),
+		widget.NewFormItem("Indirizzo sorgente (solo client)", u.sourceAddr),
+		widget.NewFormItem("Tastiera", u.keyboard),
+		widget.NewFormItem("Backend di input", u.backend),
+		widget.NewFormItem("Dimensione schermo", u.screen),
+		widget.NewFormItem("All'avvio", container.NewVBox(u.optMin, u.optAuto)),
+		widget.NewFormItem("Notifiche", u.optNotify),
+	)
+	u.logBox = newSelLog(9)
+	copyLog := widget.NewButton("Copia log", func() { u.win.Clipboard().SetContent(u.logBox.want) })
+	guideText := ("Come si usa:\n" +
+		"1. Scheda «Computer»: associa i due computer (uno «Attende», l'altro «Associa»).\n" +
+		"2. Sul computer con il mouse scegli «Sorgente» e premi «Avvia».\n" +
+		"3. Sull'altro scegli «Client», scrivi l'indirizzo della sorgente (es. 192.168.1.20:24800) e premi «Avvia».\n" +
+		"4. Scheda «Disposizione»: trascina i computer come sono sulla scrivania.")
+	guide := newSelText()
+	guide.SetText(guideText)
+	u.reachLabel = newSelText()
+	checkBtn := widget.NewButton("Verifica connessione alla sorgente", func() {
+		u.checkReach(u.sourceAddr.Text, "24800", u.reachLabel)
+	})
+	wizBtn := widget.NewButton("Configurazione guidata...", u.openWizard)
+	wizBtn.Importance = widget.HighImportance
+	statusTab := container.NewBorder(
+		container.NewVBox(wizBtn, widget.NewCard("", "", guide), form, container.NewHBox(u.startBtn, checkBtn, copyLog, u.status), u.reachLabel, u.peers),
+		nil, nil, nil, u.logBox)
+
+	u.lv = newLayoutView()
+	u.lv.SetLayout(&u.cfg.Layout, u.cfg.NodeID)
+	u.lv.OnChange = u.layoutEdited
+	u.layoutNote = widget.NewLabel("Trascina un computer accanto a un altro: il cursore passa dai bordi che si toccano.")
+	layoutTab := container.NewBorder(u.layoutNote, nil, nil, nil, u.lv)
+
+	u.pairAddr = widget.NewEntry()
+	u.pairAddr.SetPlaceHolder("indirizzo del computer in attesa, es. 192.168.1.20:24801")
+	u.pairStatus = newSelText()
+	pairTab := u.buildPairTab()
+
+	return container.NewAppTabs(
+		container.NewTabItem("Stato", statusTab),
+		container.NewTabItem("Disposizione", layoutTab),
+		container.NewTabItem("Computer", pairTab),
+	)
+}
+
+// ---- run / stop ----------------------------------------------------------
+
+func (u *ui) toggle() {
+	u.mu.Lock()
+	running := u.cancel != nil
+	u.mu.Unlock()
+	if running {
+		u.stop()
+		return
+	}
+	u.start()
+}
+
+func (u *ui) start() {
+	u.cfg.Name = strings.TrimSpace(u.name.Text)
+	u.cfg.Listen = strings.TrimSpace(u.listen.Text)
+	u.cfg.SourceAddr = strings.TrimSpace(u.sourceAddr.Text)
+	u.cfg.Backend = u.backend.Selected
+	u.cfg.Screen = strings.TrimSpace(u.screen.Text)
+	u.cfg.Keyboard = u.keyboard.Checked
+	if strings.HasPrefix(u.role.Selected, "Sorgente") {
+		u.cfg.Role = mdapp.RoleSource
+	} else {
+		u.cfg.Role = mdapp.RoleClient
+	}
+	if _, err := u.cfg.ScreenMonitors(); err != nil {
+		dialog.ShowError(err, u.win)
+		return
+	}
+	if err := u.cfg.Save(); err != nil {
+		dialog.ShowError(err, u.win)
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	u.mu.Lock()
+	u.cancel, u.done = cancel, done
+	u.mu.Unlock()
+	u.startBtn.SetText("Ferma")
+	u.updateTray(true)
+	u.setStatus("Avvio...")
+	go func() {
+		defer close(done)
+		err := mdapp.Run(ctx, u.cfg, mdapp.Callbacks{
+			Logf:     u.logf,
+			OnChange: u.refresh,
+			OnState: func(connected, active bool) {
+				if was := u.conn.Swap(connected); was != connected {
+					if connected {
+						u.notify("CrossPointer", "Collegato alla sorgente")
+					} else {
+						u.notify("CrossPointer", "Collegamento alla sorgente perso: nuovo tentativo in corso")
+					}
+				}
+				switch {
+				case active:
+					u.setStatus("Il cursore è su questo computer")
+				case connected:
+					u.setStatus("Collegato alla sorgente")
+				default:
+					u.setStatus("Non collegato, nuovo tentativo in corso")
+				}
+			},
+		}, func(rt *mdapp.Runtime) {
+			u.mu.Lock()
+			u.rt = rt
+			u.mu.Unlock()
+			if rt.Source != nil {
+				u.setStatus("In ascolto")
+			}
+			u.refresh()
+		})
+		u.mu.Lock()
+		u.cancel, u.rt = nil, nil
+		u.mu.Unlock()
+		u.updateTray(false)
+		if err != nil {
+			u.notify("CrossPointer: errore", err.Error())
+		}
+		fyne.Do(func() {
+			u.startBtn.SetText("Avvia")
+			if err != nil {
+				u.status.SetText("Errore")
+				dialog.ShowError(err, u.win)
+			} else {
+				u.status.SetText("Fermo")
+			}
+			u.peers.SetText("")
+			u.lv.SetOnline(nil)
+		})
+		u.reloadTrust()
+	}()
+}
+
+func (u *ui) stop() {
+	u.mu.Lock()
+	cancel, done := u.cancel, u.done
+	u.mu.Unlock()
+	if cancel == nil {
+		return
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+	}
+}
+
+func (u *ui) setStatus(s string) { fyne.Do(func() { u.status.SetText(s) }) }
+
+func (u *ui) logf(format string, args ...any) {
+	line := time.Now().Format("15:04:05 ") + fmt.Sprintf(format, args...)
+	u.mu.Lock()
+	u.log = append(u.log, line)
+	if len(u.log) > 300 {
+		u.log = u.log[len(u.log)-300:]
+	}
+	text := strings.Join(u.log, "\n")
+	u.mu.Unlock()
+	fyne.Do(func() { u.logBox.SetText(text) })
+}
+
+// refresh redraws peers and layout from the running Source.
+func (u *ui) refresh() {
+	u.mu.Lock()
+	rt := u.rt
+	u.mu.Unlock()
+	if rt == nil || rt.Source == nil {
+		return
+	}
+	l := rt.Source.Layout()
+	var names []string
+	peers := rt.Source.Peers()
+	online := map[string]bool{}
+	for _, p := range peers {
+		names = append(names, p.Name)
+		online[p.ID] = true
+	}
+	u.notifyPeers(peers)
+	owner := rt.Source.Owner()
+	ownerName := owner
+	if n := l.Node(owner); n != nil {
+		ownerName = n.Name
+	}
+	text := "Computer collegati: " + strings.Join(names, ", ")
+	if len(names) == 0 {
+		text = "Nessun computer collegato"
+	}
+	text += "  |  cursore su: " + ownerName
+	fyne.Do(func() {
+		u.peers.SetText(text)
+		u.lv.SetLayout(l, u.cfg.NodeID)
+		u.lv.SetOnline(online)
+	})
+	u.reloadTrust()
+}
+
+// layoutEdited applies a layout the user arranged by dragging.
+func (u *ui) layoutEdited(l *geom.Layout) {
+	u.mu.Lock()
+	rt := u.rt
+	u.mu.Unlock()
+	if rt != nil && rt.Source != nil {
+		if err := rt.Source.SetLayout(l); err != nil {
+			dialog.ShowError(err, u.win)
+		}
+		return
+	}
+	u.cfg.SetLayout(l)
+	_ = u.cfg.Save()
+}
+
+// ---- computers (enrollment) ----------------------------------------------
+
+// monSummary describes a list of monitors in one line.
+func monSummary(ms []geom.Monitor) string {
+	if len(ms) == 0 {
+		return "schermi non ancora rilevati"
+	}
+	var parts []string
+	for _, m := range ms {
+		parts = append(parts, fmt.Sprintf("%d×%d", m.Rect.W, m.Rect.H))
+	}
+	noun := "schermo"
+	if len(ms) > 1 {
+		noun = "schermi"
+	}
+	return fmt.Sprintf("%d %s: %s", len(ms), noun, strings.Join(parts, " + "))
+}
+
+func (u *ui) buildPairTab() fyne.CanvasObject {
+	// this computer
+	u.selfInfo = newSelText()
+	detect := widget.NewButton("Rileva schermi", u.detectLocal)
+	u.selfNet = newSelText()
+	u.selfNet.TextStyle = fyne.TextStyle{Monospace: true}
+	copyFP := widget.NewButton("Copia impronta", func() {
+		if id, err := secure.LoadOrCreate(u.cfg.Dir(), u.cfg.Name); err == nil {
+			u.win.Clipboard().SetContent(id.Fingerprint)
+		}
+	})
+	selfCard := widget.NewCard("Questo computer", "", container.NewVBox(u.selfInfo, u.selfNet, container.NewHBox(detect, copyFP)))
+	u.showSelfNet()
+
+	// enrollment
+	listenBtn := widget.NewButton("Attendi un altro computer", func() { u.pair(true) })
+	connectBtn := widget.NewButton("Associa con il computer indicato", func() { u.pair(false) })
+	helpText := ("Per aggiungere un computer:\n" +
+		"1. Sul primo computer premi «Attendi un altro computer»: compare l'indirizzo da usare.\n" +
+		"2. Sul secondo scrivi quell'indirizzo qui sotto e premi «Associa».\n" +
+		"3. Su entrambi compare un codice: se è lo stesso, conferma.\n" +
+		"La porta TCP 24801 dev'essere raggiungibile (firewall).")
+	help := newSelText()
+	help.SetText(helpText)
+	u.pairReach = newSelText()
+	reachBtn := widget.NewButton("Verifica raggiungibilità", func() { u.checkReach(u.pairAddr.Text, "24801", u.pairReach) })
+	item := widget.NewAccordionItem("Aggiungi un computer",
+		container.NewVBox(help, listenBtn, widget.NewSeparator(), u.pairAddr, container.NewHBox(connectBtn, reachBtn), u.pairReach, u.pairStatus))
+	add := widget.NewAccordion(item)
+	add.Open(0)
+
+	u.trustList = widget.NewList(
+		func() int { return len(u.hosts) },
+		func() fyne.CanvasObject {
+			title := widget.NewLabelWithStyle("", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
+			return container.NewBorder(nil, nil, nil, widget.NewButton("Rimuovi", nil),
+				container.NewVBox(title, widget.NewLabel("")))
+		},
+		func(i widget.ListItemID, o fyne.CanvasObject) {
+			if i >= len(u.hosts) {
+				return
+			}
+			h := u.hosts[i]
+			c := o.(*fyne.Container)
+			lines := c.Objects[0].(*fyne.Container)
+			state := "non collegato"
+			if h.Online {
+				state = "collegato"
+			}
+			lines.Objects[0].(*widget.Label).SetText(fmt.Sprintf("%s  ·  %s", h.Name, state))
+			detail := monSummary(h.Monitors) + "  ·  impronta " + secure.Short(h.FP)
+			if !h.LastSeen.IsZero() && !h.Online {
+				detail += "  ·  visto " + h.LastSeen.Local().Format("02/01/2006 15:04")
+			}
+			lines.Objects[1].(*widget.Label).SetText(detail)
+			c.Objects[1].(*widget.Button).OnTapped = func() { u.removeHost(h) }
+		})
+	u.reloadTrust()
+	u.detectLocal()
+	return container.NewBorder(
+		container.NewVBox(selfCard, add, widget.NewLabel("Computer associati:")),
+		nil, nil, nil, u.trustList)
+}
+
+// detectLocal reads this computer's screens (in the background) and shows them.
+func (u *ui) detectLocal() {
+	u.selfInfo.SetText("Rilevamento degli schermi...")
+	go func() {
+		ms, be, err := u.cfg.DetectLocalMonitors()
+		fyne.Do(func() {
+			if err != nil {
+				u.selfInfo.SetText("Schermi non rilevabili: " + err.Error())
+				return
+			}
+			u.selfInfo.SetText(fmt.Sprintf("%s  ·  %s  ·  adattatore: %s", u.cfg.Name, monSummary(ms), be))
+		})
+	}()
+}
+
+func (u *ui) removeHost(h mdapp.HostView) {
+	dialog.ShowConfirm("Rimuovere "+h.Name+"?",
+		"Il computer non potrà più collegarsi e sparisce dalla disposizione.", func(ok bool) {
+			if !ok {
+				return
+			}
+			tr, err := secure.LoadTrust(u.cfg.Dir())
+			if err != nil {
+				dialog.ShowError(err, u.win)
+				return
+			}
+			if err := tr.Remove(h.FP); err != nil {
+				dialog.ShowError(err, u.win)
+				return
+			}
+			u.mu.Lock()
+			rt := u.rt
+			u.mu.Unlock()
+			if rt != nil && rt.Source != nil {
+				l := rt.Source.Layout()
+				if h.NodeID != "" {
+					nodes := l.Nodes[:0]
+					for _, n := range l.Nodes {
+						if n.ID != h.NodeID {
+							nodes = append(nodes, n)
+						}
+					}
+					l.Nodes = nodes
+					_ = rt.Source.SetLayout(l)
+					rt.Source.Kick(h.NodeID)
+				}
+			}
+			id := u.cfg.ForgetHost(h.FP)
+			if rt == nil || rt.Source == nil {
+				if id != "" {
+					u.cfg.DropNode(id)
+				}
+				_ = u.cfg.Save()
+				u.lv.SetLayout(&u.cfg.Layout, u.cfg.NodeID)
+			}
+			u.reloadTrust()
+			u.refresh()
+		}, u.win)
+}
+
+// onlineIDs returns the ids of the connected computers.
+func (u *ui) onlineIDs() map[string]bool {
+	u.mu.Lock()
+	rt := u.rt
+	u.mu.Unlock()
+	on := map[string]bool{}
+	if rt != nil && rt.Source != nil {
+		for _, p := range rt.Source.Peers() {
+			on[p.ID] = true
+		}
+	}
+	return on
+}
+
+func (u *ui) reloadTrust() {
+	tr, err := secure.LoadTrust(u.cfg.Dir())
+	if err != nil {
+		return
+	}
+	hosts := u.cfg.Enrolled(tr, u.onlineIDs())
+	fyne.Do(func() {
+		u.hosts = hosts
+		u.trustList.Refresh()
+	})
+}
+
+func (u *ui) pair(listen bool) {
+	addr := strings.TrimSpace(u.pairAddr.Text)
+	if !listen && addr == "" {
+		dialog.ShowInformation("Associazione", "Inserisci l'indirizzo del computer in attesa.", u.win)
+		return
+	}
+	if !listen && !strings.Contains(addr, ":") {
+		addr += ":24801"
+	}
+	u.cfg.Name = strings.TrimSpace(u.name.Text)
+	_ = u.cfg.Save()
+	id, err := secure.LoadOrCreate(u.cfg.Dir(), u.cfg.Name)
+	if err != nil {
+		dialog.ShowError(err, u.win)
+		return
+	}
+	tr, err := secure.LoadTrust(u.cfg.Dir())
+	if err != nil {
+		dialog.ShowError(err, u.win)
+		return
+	}
+	if listen {
+		var ips []string
+		for _, ip := range mdapp.LocalIPs() {
+			ips = append(ips, ip+":"+mdapp.PortOf(u.cfg.PairAddr, "24801"))
+		}
+		u.pairStatus.SetText("In attesa dell'altro computer. Sull'altro computer scrivi uno di questi indirizzi: " + strings.Join(ips, "  oppure  "))
+	} else {
+		u.pairStatus.SetText("Connessione a " + addr + " ...")
+	}
+	confirm := func(code, fp string) bool {
+		ans := make(chan bool, 1)
+		fyne.Do(func() {
+			d := dialog.NewConfirm("Codice di associazione: "+code,
+				"Lo stesso codice è mostrato sull'altro computer?\nImpronta: "+secure.Short(fp),
+				func(ok bool) { ans <- ok }, u.win)
+			d.SetConfirmText("Sì, è lo stesso")
+			d.SetDismissText("No")
+			d.Show()
+		})
+		return <-ans
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		defer cancel()
+		var name string
+		var err error
+		if listen {
+			name, err = secure.PairListen(ctx, u.cfg.PairAddr, id, tr, u.cfg.Name, confirm)
+		} else {
+			name, err = secure.PairDial(ctx, addr, id, tr, u.cfg.Name, confirm)
+		}
+		fyne.Do(func() {
+			if err != nil {
+				msg := err.Error()
+				if !listen {
+					msg = mdapp.ExplainDial(err, addr)
+				} else if strings.Contains(msg, "address already in use") {
+					msg = "La porta " + mdapp.PortOf(u.cfg.PairAddr, "24801") + " è già in uso (un'altra associazione in corso?)."
+				}
+				u.pairStatus.SetText("Associazione non riuscita: " + msg)
+				return
+			}
+			u.pairStatus.SetText("Associato con " + name)
+		})
+		u.reloadTrust()
+	}()
+}
+
+// showSelfNet shows what the other computers need to reach this one.
+func (u *ui) showSelfNet() {
+	fp := "-"
+	if id, err := secure.LoadOrCreate(u.cfg.Dir(), u.cfg.Name); err == nil {
+		fp = id.Fingerprint
+	}
+	ips := strings.Join(mdapp.LocalIPs(), ", ")
+	if ips == "" {
+		ips = "nessuna rete trovata"
+	}
+	u.selfNet.SetText(fmt.Sprintf("Indirizzi:  %s\nPorte:      associazione TCP %s, collegamento TCP %s\nImpronta:   %s\nCartella:   %s",
+		ips, mdapp.PortOf(u.cfg.PairAddr, "24801"), mdapp.PortOf(u.cfg.Listen, "24800"), fp, u.cfg.Dir()))
+}
+
+// checkReach tests the TCP connection to addr in the background and shows why it fails.
+func (u *ui) checkReach(addr, defPort string, out *selText) {
+	out.SetText("Verifica in corso...")
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		defer cancel()
+		r := mdapp.CheckReach(ctx, addr, defPort)
+		fyne.Do(func() { out.SetText(r.Message) })
+	}()
+}
+
+// isConnected tells whether the client is connected to its source.
+func (u *ui) isConnected() bool { return u.conn.Load() }
+
+// lastLog returns the last n lines of the log.
+func (u *ui) lastLog(n int) string {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	l := u.log
+	if len(l) > n {
+		l = l[len(l)-n:]
+	}
+	return strings.Join(l, "\n")
+}
+
+// lastDisconnect returns the reason of the latest "disconnected from" log line.
+func (u *ui) lastDisconnect() string {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	for i := len(u.log) - 1; i >= 0; i-- {
+		if _, after, ok := strings.Cut(u.log[i], "disconnected from "); ok {
+			return after
+		}
+	}
+	return ""
+}
+
+// notifyPeers tells the user when a computer joins or leaves the source.
+func (u *ui) notifyPeers(peers []engine.PeerInfo) {
+	now := map[string]string{}
+	for _, p := range peers {
+		now[p.ID] = p.Name
+	}
+	u.mu.Lock()
+	old := u.seen
+	u.seen = now
+	u.mu.Unlock()
+	for id, name := range now {
+		if _, ok := old[id]; !ok {
+			u.notify("CrossPointer", name+" collegato")
+		}
+	}
+	for id, name := range old {
+		if _, ok := now[id]; !ok {
+			u.notify("CrossPointer", name+" scollegato")
+		}
+	}
+}
