@@ -9,6 +9,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"github.com/guidocauli/crosspointer/internal/discover"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -32,6 +33,7 @@ Commands:
   crosspointerd pair connect HOST[:PORT]     on a client: ask the source to admit this computer
   crosspointerd id                           show this computer's name, addresses and fingerprint
   crosspointerd check HOST[:PORT]            test whether another computer can be reached
+  crosspointerd discover                     list the sources on this network (UDP 24802)
   crosspointerd run                          start in the role saved in the configuration
   crosspointerd autostart on|off|status      start this service in the background at every login
                                              (systemd user unit on Linux, Run key on Windows,
@@ -127,6 +129,8 @@ func main() {
 		serve(ctx, cx, *ctxFlag, cname, role, logf)
 	case "autostart":
 		cmdAutostart(args[1:])
+	case "discover":
+		cmdDiscover(ctx, cfg, dir)
 	case "id":
 		id, err := secure.LoadOrCreate(dir, cfg.Name)
 		if err != nil {
@@ -565,5 +569,27 @@ func cmdAutostart(args []string) {
 	default:
 		fmt.Fprint(os.Stderr, usage)
 		os.Exit(2)
+	}
+}
+
+func cmdDiscover(ctx context.Context, cfg *app.Config, dir string) {
+	tr, err := secure.LoadTrust(dir)
+	if err != nil {
+		fatal(err)
+	}
+	found, err := discover.Discover(ctx, cfg.DiscoveryUDP(), 2*time.Second)
+	if err != nil {
+		fatal(err)
+	}
+	if len(found) == 0 {
+		fmt.Println("no source answered on this network (is it running? UDP port", cfg.DiscoveryUDP(), "open?)")
+		return
+	}
+	for _, f := range found {
+		state := "new: pair with 'crosspointerd pair connect " + f.IP + "'"
+		if tr.Has(f.FP) {
+			state = "paired"
+		}
+		fmt.Printf("%-20s %-22s fingerprint %s  (%s)\n", f.Name, f.Addr(), secure.Short(f.FP), state)
 	}
 }

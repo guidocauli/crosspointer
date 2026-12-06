@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"net"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -90,7 +91,7 @@ func pairRoles(t *testing.T, roleA, roleB string) (errA, errB error, ta, tb *Tru
 	}
 	ca := <-acc
 	var n int32
-	yes := func(code, fp string) bool { n++; return true }
+	yes := func(code, fp string) bool { atomic.AddInt32(&n, 1); return true }
 	done := make(chan error, 1)
 	go func() {
 		_, err := pairOver(tls.Server(ca, a.TLSConfig(nil)), a, ta, "A", roleA, yes)
@@ -110,7 +111,7 @@ func TestOnlyTheSourceAdmits(t *testing.T) {
 		if ea == nil || eb == nil {
 			t.Fatalf("%v must be refused: %v %v", c, ea, eb)
 		}
-		if len(ta.List())+len(tb.List()) != 0 || *asked != 0 {
+		if len(ta.List())+len(tb.List()) != 0 || atomic.LoadInt32(asked) != 0 {
 			t.Fatalf("%v: nobody may be trusted nor asked for the code", c)
 		}
 		t.Logf("%v: %v / %v", c, ea, eb)

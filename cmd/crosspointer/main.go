@@ -8,8 +8,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/guidocauli/crosspointer/internal/discover"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -73,6 +75,7 @@ type ui struct {
 	confirmPair              func(code, fp string) bool // tests: answers in place of the dialog
 	form                     *widget.Form
 	checkBtn                 *widget.Button
+	findBtn                  *widget.Button
 	backend                  *widget.Select
 	keyboard                 *widget.Check
 	optMin                   *widget.Check
@@ -208,6 +211,7 @@ func (u *ui) build() fyne.CanvasObject {
 	u.peers = newSelText()
 
 	u.role = widget.NewRadioGroup([]string{"Sorgente (ha il mouse)", "Client (riceve il cursore)"}, nil)
+	u.role.Required = true // one of the two, always: clicking the chosen one does not clear it
 	if u.cfg.Role == mdapp.RoleSource {
 		u.role.SetSelected("Sorgente (ha il mouse)")
 	} else {
@@ -218,7 +222,7 @@ func (u *ui) build() fyne.CanvasObject {
 	u.listen = newPortEntry(mdapp.PortOf(u.cfg.Listen, defConnPort))
 	u.sourceAddr = widget.NewEntry()
 	u.sourceAddr.SetText(hostOf(u.cfg.SourceAddr))
-	u.sourceAddr.SetPlaceHolder("indirizzo IP o nome della sorgente, es. 192.168.1.20")
+	u.sourceAddr.SetPlaceHolder("vuoto: cercata sulla rete")
 	u.sourcePort = newPortEntry(mdapp.PortOf(u.cfg.SourceAddr, defConnPort))
 	u.backend = widget.NewSelect([]string{"auto", "x11", "evdev", "ion", "portal"}, nil)
 	u.backend.SetSelected(u.cfg.Backend)
@@ -255,6 +259,12 @@ func (u *ui) build() fyne.CanvasObject {
 			return
 		}
 		u.checkReach(addr, defConnPort, u.reachLabel)
+	})
+	u.findBtn = widget.NewButton("Cerca...", func() {
+		u.findSources(func(f discover.Found) {
+			u.sourceAddr.SetText(f.IP)
+			u.sourcePort.SetText(strconv.Itoa(f.Port))
+		})
 	})
 	u.role.OnChanged = func(string) { u.roleChanged() }
 	u.roleChanged()
@@ -330,6 +340,8 @@ func (u *ui) start() {
 			return
 		}
 		u.cfg.Listen = l
+	} else if strings.TrimSpace(u.sourceAddr.Text) == "" {
+		u.cfg.SourceAddr = "" // the client looks for its source on the network
 	} else {
 		a, err := joinAddr(u.sourceAddr, u.sourcePort)
 		if err != nil {
@@ -541,7 +553,7 @@ func (u *ui) buildPairTab() fyne.CanvasObject {
 	u.pairHelpSrc.Wrapping = fyne.TextWrapWord
 	u.pairHelpCli = widget.NewLabel("Solo la sorgente ammette nuovi computer nel gruppo.\n" +
 		"1. Sulla sorgente premi «Accetta un nuovo client».\n" +
-		"2. Qui scrivi l'indirizzo della sorgente e premi «Chiedi l'ingresso alla sorgente».\n" +
+		"2. Qui scrivi l'indirizzo della sorgente (o usa «Cerca la sorgente...») e premi «Chiedi l'ingresso alla sorgente».\n" +
 		"3. Su entrambi compare un codice: se è lo stesso, conferma.")
 	u.pairHelpCli.Wrapping = fyne.TextWrapWord
 	u.pairReach = newSelText()
@@ -563,7 +575,13 @@ func (u *ui) buildPairTab() fyne.CanvasObject {
 		}
 	})
 	u.pairStop.Hide()
-	u.pairCliRow = container.NewVBox(hostPortRow(u.pairAddr, u.pairPort), container.NewHBox(u.connectBtn, reachBtn), u.pairReach)
+	findPair := widget.NewButton("Cerca la sorgente...", func() {
+		u.findSources(func(f discover.Found) {
+			u.pairAddr.SetText(f.IP)
+			u.pairPort.SetText(strconv.Itoa(f.PairPort))
+		})
+	})
+	u.pairCliRow = container.NewVBox(hostPortRow(u.pairAddr, u.pairPort), container.NewHBox(u.connectBtn, findPair, reachBtn), u.pairReach)
 	u.addArea = container.NewVBox()
 	u.refreshAddTab()
 	addBox := u.addArea
@@ -865,7 +883,7 @@ func (u *ui) roleChanged() {
 	if src {
 		items = append(items, widget.NewFormItem("Porta di ascolto", fixedWidth(u.listen, 90)))
 	} else {
-		items = append(items, widget.NewFormItem("Sorgente", container.NewBorder(nil, nil, nil, u.checkBtn, hostPortRow(u.sourceAddr, u.sourcePort))))
+		items = append(items, widget.NewFormItem("Sorgente", container.NewBorder(nil, nil, nil, container.NewHBox(u.findBtn, u.checkBtn), hostPortRow(u.sourceAddr, u.sourcePort))))
 	}
 	items = append(items, widget.NewFormItem("Tastiera", u.keyboard))
 	u.form.Items = items

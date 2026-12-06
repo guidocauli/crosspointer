@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/guidocauli/crosspointer/internal/discover"
 	"net"
 	"os"
 	"path/filepath"
@@ -52,6 +53,11 @@ type Config struct {
 	StartMinimized bool `json:"start_minimized,omitempty"`
 	AutoRun        bool `json:"auto_run,omitempty"`
 	NoNotify       bool `json:"no_notify,omitempty"` // notifications are on unless this is set
+	// NoDiscovery: a source does not answer the clients that look for it on the
+	// network, a client does not look for its source (both on by default).
+	NoDiscovery bool `json:"no_discovery,omitempty"`
+	// DiscoveryPort is the UDP port of the discovery (24802 if zero).
+	DiscoveryPort int `json:"discovery_port,omitempty"`
 	// Debug adds routine events (the cursor moving between computers) to the
 	// log; the environment variable CROSSPOINTER_DEBUG=1 does the same.
 	Debug bool `json:"debug,omitempty"`
@@ -200,3 +206,11 @@ func SetPort(addr, port string) (string, error) {
 
 // DebugOn reports whether routine events go to the log.
 func (c *Config) DebugOn() bool { return c.Debug || os.Getenv("CROSSPOINTER_DEBUG") != "" }
+
+// DiscoveryUDP returns the UDP port of the discovery.
+func (c *Config) DiscoveryUDP() int {
+	if c.DiscoveryPort > 0 && c.DiscoveryPort < 65536 {
+		return c.DiscoveryPort
+	}
+	return discover.DefaultPort
+}

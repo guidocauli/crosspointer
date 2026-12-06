@@ -7,7 +7,9 @@ package main
 import (
 	"context"
 	"fmt"
+	"github.com/guidocauli/crosspointer/internal/discover"
 	"net"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -178,6 +180,7 @@ func (w *wizard) newOp() context.Context {
 func (w *wizard) pageRole() *wpage {
 	return &wpage{title: "Che cosa fa questo computer?", build: func() fyne.CanvasObject {
 		w.roleSel = widget.NewRadioGroup([]string{roleSrcText, roleCliText}, nil)
+		w.roleSel.Required = true
 		if w.u.cfg.Role == mdapp.RoleSource {
 			w.roleSel.SetSelected(roleSrcText)
 		} else {
@@ -365,7 +368,13 @@ func (w *wizard) pageSourceAddr() *wpage {
 		pair := widget.NewButton("Associa", func() { w.pairDial() })
 		pair.Importance = widget.HighImportance
 		already := widget.NewButton("Già associati: salta", func() { w.useExisting() })
-		return container.NewVBox(info, hostPortRow(w.srcHost, w.srcPort), container.NewHBox(pair, already), w.pairMsg)
+		find := widget.NewButton("Cerca sulla rete...", func() {
+			w.u.findSources(func(f discover.Found) {
+				w.srcHost.SetText(f.IP)
+				w.srcPort.SetText(strconv.Itoa(f.Port))
+			})
+		})
+		return container.NewVBox(info, hostPortRow(w.srcHost, w.srcPort), container.NewHBox(pair, find, already), w.pairMsg)
 	}, enter: func() {
 		w.pairMsg.SetText("")
 		w.setNext(false)

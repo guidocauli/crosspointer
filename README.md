@@ -174,6 +174,14 @@ Un contesto è uno scenario di rete a sé: ha la propria configurazione (ruolo, 
 - Quando un client si scollega (spento, rete persa, `trust remove`), gli schermi rimasti si riuniscono: i computer che erano collegati al resto solo attraverso quello che se n'è andato scorrono, tutti insieme e mantenendo la loro forma, fino a toccare il gruppo principale, così il cursore non trova buchi nelle coordinate. La disposizione scelta dall'utente resta salvata intatta: quando il client torna riprende il suo posto e gli altri si riaprono.
 - Il cursore non finisce mai su un computer scollegato; se lo scollegamento avviene mentre il cursore è lì, il mouse e la tastiera tornano subito al sorgente.
 
+## Ricerca delle sorgenti sulla rete
+
+La sorgente, mentre è attiva, risponde alle ricerche dei client sulla sua rete (UDP 24802; `discovery_port` in `config.json` per cambiarla, `no_discovery: true` per spegnerla).
+
+- **Client già associato:** se non ha l'indirizzo della sorgente o non la raggiunge più (indirizzo cambiato, altra rete), la cerca da solo e si collega. Il campo «Sorgente» della GUI può restare vuoto.
+- **Ricerca manuale:** «Cerca...» accanto all'indirizzo della sorgente, «Cerca la sorgente...» in «Aggiungi un computer», «Cerca sulla rete...» nella configurazione guidata, `crosspointerd discover` da riga di comando. L'elenco dice quali sorgenti sono già associate.
+- **Sicurezza:** la ricerca trova un indirizzo, non dà fiducia. Il client usa da solo solo una sorgente la cui impronta è tra quelle fidate (e, se è legato a una sorgente, solo quella); la connessione TLS verifica comunque l'impronta. Una sorgente nuova richiede sempre l'associazione con il codice. La sorgente risponde solo ai computer delle proprie reti (e, se ascolta su un solo indirizzo, solo a quella rete), a ciascuno al massimo 5 volte al secondo, con una risposta non più grande del necessario.
+
 ## Una sola sorgente
 
 Solo la sorgente ammette nuovi computer nel gruppo: «Accetta un nuovo client» (CLI `pair listen`) esiste solo sulla sorgente, e un client può solo chiedere l'ingresso («Chiedi l'ingresso alla sorgente», CLI `pair connect`). L'associazione scambia i ruoli prima di mostrare il codice e rifiuta due client fra loro o due sorgenti: un client non può aggiungere altri computer al gruppo.

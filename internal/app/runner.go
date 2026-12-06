@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/guidocauli/crosspointer/internal/discover"
+	"net"
+	"strconv"
 	"time"
 
 	"github.com/guidocauli/crosspointer/internal/engine"
@@ -78,6 +81,22 @@ func runSource(ctx context.Context, cfg *Config, cb Callbacks, rt *Runtime, id *
 	}
 	defer ln.Close()
 	cb.Logf.F("source %q listening on %s (fingerprint %s)", cfg.Name, ln.Addr(), secure.Short(id.Fingerprint))
+	if !cfg.NoDiscovery {
+		go func() {
+			port, _ := strconv.Atoi(cfg.ConnPort())
+			pair, _ := strconv.Atoi(cfg.PairPort())
+			var bind net.IP
+			if h, _, err := net.SplitHostPort(cfg.Listen); err == nil {
+				bind = net.ParseIP(h)
+			}
+			err := discover.Responder(ctx, cfg.DiscoveryUDP(), bind, func() discover.Announce {
+				return discover.Announce{Name: cfg.Name, ID: cfg.NodeID, FP: id.Fingerprint, Port: port, PairPort: pair, Version: Version}
+			}, cb.Logf.F)
+			if err != nil && ctx.Err() == nil {
+				cb.Logf.F("discovery: the clients cannot find this source by themselves (%v); they can still use its address", err)
+			}
+		}()
+	}
 	if started != nil {
 		started(rt)
 	}
@@ -93,8 +112,8 @@ func runSource(ctx context.Context, cfg *Config, cb Callbacks, rt *Runtime, id *
 }
 
 func runClient(ctx context.Context, cfg *Config, cb Callbacks, rt *Runtime, id *secure.Identity, trust *secure.Trust, be input.Backend, started func(*Runtime)) error {
-	if cfg.SourceAddr == "" {
-		return errors.New("source address not set")
+	if cfg.SourceAddr == "" && cfg.NoDiscovery {
+		return errors.New("source address not set (and looking for the source on the network is off)")
 	}
 	pinned := ""
 	if cfg.SourceIDAddr == cfg.SourceAddr {
@@ -114,6 +133,11 @@ func runClient(ctx context.Context, cfg *Config, cb Callbacks, rt *Runtime, id *
 	}
 	wait := time.Second
 	lastLocal := ""
+	var (
+		failures int       // dials in a row that did not reach the source
+		lastLook time.Time // last look on the network
+		told     bool
+	)
 	for ctx.Err() == nil {
 		// this computer first: without a working input backend there is no
 		// point in connecting (the source would see us come and go every second)
@@ -133,6 +157,33 @@ func runClient(ctx context.Context, cfg *Config, cb Callbacks, rt *Runtime, id *
 			cb.Logf.F("input backend ready")
 			lastLocal = ""
 		}
+		// no address yet, or the source does not answer where it was: look for
+		// it on this network (only a trusted source is taken)
+		if cfg.SourceAddr == "" || (failures >= 2 && time.Since(lastLook) > 30*time.Second) {
+			lastLook = time.Now()
+			if a := findSource(ctx, cfg, trust, cb); a != "" && a != cfg.SourceAddr {
+				cb.Logf.F("source found on the network at %s", a)
+				cfg.SourceAddr = a
+				if cfg.SourceIDAddr != "" {
+					cfg.SourceIDAddr = a // the same source, at its new address
+				}
+				_ = cfg.Save()
+				failures = 0
+			}
+		}
+		if cfg.SourceAddr == "" {
+			if !told {
+				told = true
+				cb.Logf.F("no source address and no trusted source found on the network: pair with the source, or set its address (looking again every 15 s)")
+			}
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-time.After(15 * time.Second):
+			}
+			lastLook = time.Time{}
+			continue
+		}
 		d := secure.TLSDialer(5*time.Second, id.TLSConfig(trust))
 		addr, err := cfg.SourceDial()
 		if err != nil {
@@ -140,8 +191,10 @@ func runClient(ctx context.Context, cfg *Config, cb Callbacks, rt *Runtime, id *
 		}
 		conn, err := d.DialContext(ctx, "tcp", addr)
 		if err == nil {
-			wait = time.Second
+			wait, failures = time.Second, 0
 			err = cli.Run(ctx, conn)
+		} else {
+			failures++
 		}
 		if ctx.Err() != nil {
 			return nil
@@ -155,4 +208,25 @@ func runClient(ctx context.Context, cfg *Config, cb Callbacks, rt *Runtime, id *
 		wait = min(wait*2, 15*time.Second)
 	}
 	return nil
+}
+
+// findSource looks on the network for the source of this client: one whose
+// certificate it trusts (and the one it is bound to, if any). "" if none.
+func findSource(ctx context.Context, cfg *Config, trust *secure.Trust, cb Callbacks) string {
+	if cfg.NoDiscovery || len(trust.List()) == 0 {
+		return ""
+	}
+	found, err := discover.Discover(ctx, cfg.DiscoveryUDP(), 1500*time.Millisecond)
+	if err != nil {
+		return ""
+	}
+	pinned := ""
+	if cfg.SourceIDAddr == cfg.SourceAddr {
+		pinned = cfg.SourceID
+	}
+	f, ok := discover.Pick(found, trust.Has, pinned)
+	if !ok {
+		return ""
+	}
+	return f.Addr()
 }
