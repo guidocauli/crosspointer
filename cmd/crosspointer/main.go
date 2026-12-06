@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -73,6 +74,7 @@ type ui struct {
 	optAuto                  *widget.Check
 	optNotify                *widget.Check
 	optDebug                 *widget.Check
+	optLogin                 *widget.Check
 	screen                   *widget.Entry
 	startBtn                 *widget.Button
 	status                   *widget.Label
@@ -145,10 +147,20 @@ func main() {
 		}
 	}
 	minimized := cfg.StartMinimized
+	background := false
 	for _, a := range os.Args[1:] {
-		if a == "--minimized" || a == "-m" {
+		switch a {
+		case "--minimized", "-m":
 			minimized = true
+		case "--background":
+			// started at the login: hidden in the tray, sharing at once
+			background, minimized = true, true
 		}
+	}
+	if background && !mdapp.HasDisplay() {
+		// the session has not handed its display to systemd yet: it tries again
+		fmt.Fprintln(os.Stderr, "crosspointer: no graphical session yet")
+		os.Exit(mdapp.ExitNoDisplay)
 	}
 	a := fyneapp.NewWithID("it.guidocauli.crosspointer")
 	w := a.NewWindow(mdapp.Banner())
@@ -166,7 +178,7 @@ func main() {
 		firstRun = true
 		time.AfterFunc(400*time.Millisecond, func() { fyne.Do(u.openWizard) }) // first run: nobody paired yet
 	}
-	if cfg.AutoRun && !firstRun {
+	if (cfg.AutoRun || background) && !firstRun {
 		a.Lifecycle().SetOnStarted(func() { u.start() })
 	}
 	if minimized && hasTray && !firstRun {
@@ -217,6 +229,11 @@ func (u *ui) build() fyne.CanvasObject {
 	}
 	u.optMin = opt("Parti ridotto nell'area di notifica (tray)", u.cfg.StartMinimized, func(v bool) { u.cfg.StartMinimized = v })
 	u.optAuto = opt("Avvia la condivisione all'apertura", u.cfg.AutoRun, func(v bool) { u.cfg.AutoRun = v })
+	u.optLogin = widget.NewCheck("Avvia CrossPointer in background all'accesso al sistema", nil)
+	if as, err := mdapp.GetAutostart(); err == nil {
+		u.optLogin.SetChecked(as.Enabled)
+	}
+	u.optLogin.OnChanged = u.setLoginStart
 	u.optDebug = opt("Messaggi di debug nel log (passaggi del cursore), dal prossimo avvio", u.cfg.Debug, func(v bool) { u.cfg.Debug = v })
 	u.optNotify = opt("Mostra notifiche sul desktop (collegamenti e errori)", !u.cfg.NoNotify, func(v bool) { u.cfg.NoNotify = !v })
 	u.startBtn = widget.NewButton("Avvia", u.toggle)
@@ -240,7 +257,7 @@ func (u *ui) build() fyne.CanvasObject {
 	advanced := widget.NewForm(
 		widget.NewFormItem("Backend di input", u.backend),
 		widget.NewFormItem("Dimensione schermo", u.screen),
-		widget.NewFormItem("All'avvio", container.NewVBox(u.optMin, u.optAuto)),
+		widget.NewFormItem("All'avvio", container.NewVBox(u.optLogin, u.optMin, u.optAuto)),
 		widget.NewFormItem("Notifiche", u.optNotify),
 		widget.NewFormItem("Debug", u.optDebug),
 	)
@@ -850,4 +867,33 @@ func showFatal(err error) {
 	w.SetContent(container.NewBorder(nil, container.NewCenter(widget.NewButton("Chiudi", a.Quit)), nil, nil, msg))
 	w.Resize(fyne.NewSize(520, 180))
 	w.ShowAndRun()
+}
+
+// setLoginStart adds or removes the start at the login: this program, hidden
+// in the tray, with the sharing started (--background).
+func (u *ui) setLoginStart(on bool) {
+	var cmd []string
+	if on {
+		exe, err := os.Executable()
+		if err == nil {
+			exe, err = filepath.EvalSymlinks(exe)
+		}
+		if err != nil {
+			dialog.ShowError(err, u.win)
+			return
+		}
+		cmd = []string{exe, "--background"}
+	}
+	if err := mdapp.SetAutostart(on, cmd); err != nil {
+		dialog.ShowError(fmt.Errorf("avvio all'accesso: %w", err), u.win)
+		u.optLogin.OnChanged = nil
+		u.optLogin.SetChecked(!on)
+		u.optLogin.OnChanged = u.setLoginStart
+		return
+	}
+	if on {
+		u.logf("start at login: on (%s)", strings.Join(cmd, " "))
+	} else {
+		u.logf("start at login: off")
+	}
 }

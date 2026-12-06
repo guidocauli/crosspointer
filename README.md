@@ -142,6 +142,16 @@ La tastiera del sorgente segue il mouse: i tasti vanno al computer in cui si tro
 - GNOME/KDE (portal): il consenso del desktop include la tastiera. macOS: serve anche il permesso Monitoraggio input.
 - ION: serve la patch aggiornata (`ion-condivisione-mouse.patch`, comandi `share-keys` e `share-key`).
 
+## Avvio in background all'accesso
+
+Nella GUI, Opzioni avanzate › «Avvia CrossPointer in background all'accesso al sistema»: a ogni accesso CrossPointer parte nascosto nell'area di notifica e avvia subito la condivisione, nel ruolo (sorgente o client) e nel contesto salvati. Aprendolo a mano compare la copia già attiva. Da riga di comando `crosspointerd autostart on|off|status` fa lo stesso con il servizio senza finestra (`crosspointerd run`), utile sui computer senza area di notifica.
+
+- **Linux:** unità utente systemd `crosspointer-autostart.service` (`~/.config/systemd/user`), abilitata su `default.target`. Parte al login; finché la sessione grafica (Core:WM, Niri, GNOME, KDE...) non ha passato a systemd `WAYLAND_DISPLAY`/`DISPLAY` esce con codice 4 e systemd riprova ogni 5 secondi. Senza systemd si usa la voce XDG `~/.config/autostart/crosspointer.desktop`.
+- **Windows:** valore `CrossPointer` nella chiave `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
+- **macOS:** LaunchAgent `~/Library/LaunchAgents/io.github.guidocauli.crosspointer.plist`.
+
+«All'avvio del sistema» vuol dire all'accesso dell'utente: prima del login non c'è una sessione grafica in cui muovere il cursore o scrivere.
+
 ## Area di notifica e notifiche
 
 - La GUI ha l'icona nell'area di notifica (tray) su Linux, Windows e macOS, con il menu «Mostra CrossPointer», «Avvia/Ferma» ed «Esci». Chiudere la finestra la nasconde nel tray e la condivisione continua; si esce solo da «Esci».

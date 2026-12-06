@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -31,6 +32,10 @@ Commands:
   crosspointerd pair connect HOST[:PORT]     on a client: ask the source to admit this computer
   crosspointerd id                           show this computer's name, addresses and fingerprint
   crosspointerd check HOST[:PORT]            test whether another computer can be reached
+  crosspointerd run                          start in the role saved in the configuration
+  crosspointerd autostart on|off|status      start this service in the background at every login
+                                             (systemd user unit on Linux, Run key on Windows,
+                                             LaunchAgent on macOS)
   crosspointerd context list|current         contexts: independent network scenarios (own identity, computers, layout)
   crosspointerd context new NAME [FROM]      create a context (optionally with the settings of FROM)
   crosspointerd context use|remove NAME      activate / delete a context (a running daemon follows 'use')
@@ -108,10 +113,20 @@ func main() {
 	defer stop()
 
 	switch args[0] {
-	case "source", "client":
+	case "source", "client", "run":
+		if !app.HasDisplay() && args[0] == "run" {
+			fmt.Fprintln(os.Stderr, "crosspointerd: no graphical session yet")
+			os.Exit(app.ExitNoDisplay)
+		}
 		fmt.Println(app.Banner())
 		logf := func(f string, a ...any) { fmt.Printf(f+"\n", a...) }
-		serve(ctx, cx, *ctxFlag, cname, args[0], logf)
+		role := args[0]
+		if role == "run" {
+			role = "" // the role saved in the configuration
+		}
+		serve(ctx, cx, *ctxFlag, cname, role, logf)
+	case "autostart":
+		cmdAutostart(args[1:])
 	case "id":
 		id, err := secure.LoadOrCreate(dir, cfg.Name)
 		if err != nil {
@@ -511,5 +526,44 @@ func cmdContext(cx *app.Contexts, args []string) {
 		fmt.Println("rule set for", args[1])
 	default:
 		bad()
+	}
+}
+
+func cmdAutostart(args []string) {
+	if len(args) != 1 {
+		fmt.Fprint(os.Stderr, usage)
+		os.Exit(2)
+	}
+	switch args[0] {
+	case "status":
+		a, err := app.GetAutostart()
+		if err != nil {
+			fatal(err)
+		}
+		if !a.Enabled {
+			fmt.Println("start at login: off")
+			return
+		}
+		fmt.Println("start at login: on:", strings.Join(a.Command, " "))
+	case "on":
+		exe, err := os.Executable()
+		if err == nil {
+			exe, err = filepath.EvalSymlinks(exe)
+		}
+		if err != nil {
+			fatal(err)
+		}
+		if err := app.SetAutostart(true, []string{exe, "run"}); err != nil {
+			fatal(err)
+		}
+		fmt.Println("start at login: on (from the next login; the GUI can replace it with its own)")
+	case "off":
+		if err := app.SetAutostart(false, nil); err != nil {
+			fatal(err)
+		}
+		fmt.Println("start at login: off")
+	default:
+		fmt.Fprint(os.Stderr, usage)
+		os.Exit(2)
 	}
 }
