@@ -150,7 +150,7 @@ Il testo copiato su un computer si incolla su qualunque altro: si copia dove si 
 - Solo testo, fino a 4 MiB.
 - Se il computer dove è stato copiato il testo non risponde, l'incolla attende al massimo 2 secondi e poi non incolla nulla.
 - I gestori di appunti (Klipper, CopyQ, la cronologia Win+V, cliphist...) leggono subito ogni nuova copia: con uno di loro attivo il testo viaggia già quando il cursore arriva, non all'incolla.
-- Sistemi: X11, Windows e macOS. Su Wayland (Core:WM, Niri, GNOME, KDE) arriverà nelle prossime fasi; per ora il log dice "the ... input backend cannot reach it yet". macOS non è stato provato su un Mac reale.
+- Sistemi: X11, Windows e macOS. Su Wayland (Core:WM, Niri, GNOME, KDE) arriverà nelle prossime fasi; per ora il log dice "the ... input backend cannot reach it yet". Windows e macOS sono provati a ogni push dai test automatici su GitHub (copia, lettura e incolla differito con `pbpaste`), non ancora a mano su un desktop.
 
 ## Avvio in background all'accesso
 
