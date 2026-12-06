@@ -3,8 +3,11 @@ package engine
 import (
 	"context"
 	"crypto/tls"
+	"fmt"
 	"net"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -77,7 +80,13 @@ func newRigEdge(t *testing.T, trusted, edge bool, opts ...func(*SourceOptions, *
 		srcB, srcBackend = fe.Fake, fe
 	}
 	cliB := input.NewFake(geom.Monitor{Name: "C", Rect: geom.Rect{W: 1280, H: 700}})
-	logf := func(f string, a ...any) { t.Logf(f, a...) }
+	var over atomic.Bool // goroutines may still log after the test: drop those lines
+	t.Cleanup(func() { over.Store(true) })
+	logf := func(f string, a ...any) {
+		if !over.Load() {
+			t.Logf(f, a...)
+		}
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	var src *Source
@@ -154,7 +163,31 @@ func TestCursorRoundTrip(t *testing.T) {
 }
 
 func TestNoCrossingOutsideSharedSpan(t *testing.T) {
-	r := newRig(t, true)
+	var trMu sync.Mutex
+	var trace []string
+	var rr *rig
+	r := newRigEdge(t, true, false, func(s *SourceOptions, c *ClientOptions) {
+		s.OnEnterHook = func(id string, x, y int) {
+			trMu.Lock()
+			pos := ""
+			if rr != nil {
+				px, py, _ := rr.srcB.Position()
+				pos = fmt.Sprint(px, py)
+			}
+			trace = append(trace, fmt.Sprintf("enter %s at %d,%d src cursor %s", id, x, y, pos))
+			trMu.Unlock()
+		}
+	})
+	rr = r
+	defer func() {
+		if t.Failed() {
+			trMu.Lock()
+			for _, l := range trace {
+				t.Log(l)
+			}
+			trMu.Unlock()
+		}
+	}()
 	waitFor(t, "client connected", func() bool { return len(r.src.Peers()) == 1 })
 	l := r.src.Layout()
 	l.Node("cli").Origin = geom.Point{X: 1920, Y: 380}
@@ -162,6 +195,12 @@ func TestNoCrossingOutsideSharedSpan(t *testing.T) {
 	r.srcB.SetPosition(1919, 100) // above the client's screen
 	time.Sleep(100 * time.Millisecond)
 	if r.src.Owner() != "src" {
+		for _, n := range r.src.EffectiveLayout().Nodes {
+			t.Logf("eff %s at %v %v", n.ID, n.Origin, n.Monitors)
+		}
+		for _, n := range r.src.Layout().Nodes {
+			t.Logf("full %s at %v %v", n.ID, n.Origin, n.Monitors)
+		}
 		t.Fatal("cursor crossed where no screen is adjacent")
 	}
 }

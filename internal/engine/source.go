@@ -46,11 +46,13 @@ func (l Logf) D(debug bool, format string, args ...any) {
 // SourceOptions configures a Source.
 type SourceOptions struct {
 	// Debug adds the routine events to the log (the cursor moving between computers).
-	Debug   bool
-	SelfID  string
-	Name    string
-	Layout  *geom.Layout
-	Backend input.Backend
+	Debug bool
+	// OnEnterHook, if set, is called when the cursor goes to a peer (tests).
+	OnEnterHook func(id string, x, y int)
+	SelfID      string
+	Name        string
+	Layout      *geom.Layout
+	Backend     input.Backend
 	// ShareKeyboard sends this computer's keyboard to the peer that owns the
 	// cursor (when the peer accepts it and the backend can capture keys).
 	ShareKeyboard bool
@@ -434,6 +436,9 @@ func (s *Source) tick() {
 
 // enterLocked hands the cursor to p and grabs the local mouse.
 func (s *Source) enterLocked(p *peer, x, y int) {
+	if s.o.OnEnterHook != nil {
+		s.o.OnEnterHook(p.id, x, y)
+	}
 	if err := p.send(proto.TEnter, proto.Ints(x, y)); err != nil {
 		s.o.Logf.F("enter %s: %v", p.name, err)
 		s.dropLocked(p)
