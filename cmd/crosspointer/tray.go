@@ -66,7 +66,8 @@ func (u *ui) setupTray() bool {
 	quit := fyne.NewMenuItem("Esci", u.quit)
 	quit.IsQuit = true
 	u.trayCtx = fyne.NewMenuItem("Contesto", nil)
-	u.trayMenu = fyne.NewMenu("CrossPointer", show, u.trayRun, u.trayCtx, fyne.NewMenuItemSeparator(), quit)
+	add := fyne.NewMenuItem("Aggiungi un computer...", u.showAddComputer)
+	u.trayMenu = fyne.NewMenu("CrossPointer", show, u.trayRun, add, u.trayCtx, fyne.NewMenuItemSeparator(), quit)
 	desk.SetSystemTrayMenu(u.trayMenu)
 	desk.SetSystemTrayIcon(u.app.Icon())
 	u.win.SetCloseIntercept(func() {

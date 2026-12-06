@@ -66,6 +66,11 @@ type ui struct {
 	pairHelpSrc, pairHelpCli *widget.Label
 	pairCliRow               *fyne.Container
 	pairListenPort           *widget.Entry
+	tabs                     *container.AppTabs
+	compTabs                 *container.AppTabs
+	pairCancel               context.CancelFunc
+	pairStop                 *widget.Button
+	confirmPair              func(code, fp string) bool // tests: answers in place of the dialog
 	form                     *widget.Form
 	checkBtn                 *widget.Button
 	backend                  *widget.Select
@@ -277,7 +282,7 @@ func (u *ui) build() fyne.CanvasObject {
 	top := container.NewVBox(
 		container.NewBorder(nil, nil, container.NewHBox(u.startBtn, u.status), container.NewHBox(wizBtn, copyLog)),
 		u.peers, widget.NewSeparator(), u.form, u.reachLabel,
-		container.NewHBox(optBtn, helpBtn), widget.NewSeparator())
+		container.NewHBox(widget.NewButton("Aggiungi un computer...", u.showAddComputer), optBtn, helpBtn), widget.NewSeparator())
 	statusTab := container.NewVScroll(container.NewBorder(top, nil, nil, nil, u.logBox))
 
 	u.lv = newLayoutView()
@@ -287,16 +292,20 @@ func (u *ui) build() fyne.CanvasObject {
 	layoutTab := container.NewBorder(u.layoutNote, nil, nil, nil, u.lv)
 
 	u.pairAddr = widget.NewEntry()
-	u.pairAddr.SetPlaceHolder("indirizzo IP del computer in attesa, es. 192.168.1.20")
+	u.pairAddr.SetPlaceHolder("indirizzo IP della sorgente, es. 192.168.1.20")
+	if h := hostOf(u.cfg.SourceAddr); h != "" {
+		u.pairAddr.SetText(h) // the source this client already points to
+	}
 	u.pairPort = newPortEntry(mdapp.PortOf(u.cfg.PairAddr, defPairPort))
 	u.pairStatus = newSelText()
 	pairTab := u.buildPairTab()
 
-	return container.NewAppTabs(
+	u.tabs = container.NewAppTabs(
 		container.NewTabItem("Stato", statusTab),
 		container.NewTabItem("Disposizione", layoutTab),
 		container.NewTabItem("Computer", pairTab),
 	)
+	return u.tabs
 }
 
 // ---- run / stop ----------------------------------------------------------
@@ -545,6 +554,15 @@ func (u *ui) buildPairTab() fyne.CanvasObject {
 		u.checkReach(a, defPairPort, u.pairReach)
 	})
 	u.pairListenPort = newPortEntry(mdapp.PortOf(u.cfg.PairAddr, defPairPort))
+	u.pairStop = widget.NewButton("Annulla", func() {
+		u.mu.Lock()
+		c := u.pairCancel
+		u.mu.Unlock()
+		if c != nil {
+			c()
+		}
+	})
+	u.pairStop.Hide()
 	u.pairCliRow = container.NewVBox(hostPortRow(u.pairAddr, u.pairPort), container.NewHBox(u.connectBtn, reachBtn), u.pairReach)
 	u.addArea = container.NewVBox()
 	u.refreshAddTab()
@@ -578,10 +596,15 @@ func (u *ui) buildPairTab() fyne.CanvasObject {
 		})
 	u.reloadTrust()
 	u.detectLocal()
-	return container.NewAppTabs(
-		container.NewTabItem("Associati", u.trustList),
+	addMore := widget.NewButton("Aggiungi un computer...", u.showAddComputer)
+	known := container.NewBorder(
+		container.NewBorder(nil, nil, widget.NewLabelWithStyle("Computer associati", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}), addMore),
+		nil, nil, nil, u.trustList)
+	u.compTabs = container.NewAppTabs(
+		container.NewTabItem("Associati", known),
 		container.NewTabItem("Aggiungi un computer", container.NewVScroll(addBox)),
 		container.NewTabItem("Questo computer", container.NewVScroll(selfBox)))
+	return u.compTabs
 }
 
 // detectLocal reads this computer's screens (in the background) and shows them.
@@ -671,6 +694,12 @@ func (u *ui) reloadTrust() {
 }
 
 func (u *ui) pair(listen bool) {
+	u.mu.Lock()
+	busy := u.pairCancel != nil
+	u.mu.Unlock()
+	if busy {
+		return // one pairing at a time
+	}
 	var addr string
 	if listen {
 		l, err := listenAddr(u.cfg.PairAddr, u.pairListenPort.Text)
@@ -708,21 +737,23 @@ func (u *ui) pair(listen bool) {
 	} else {
 		u.pairStatus.SetText("Connessione alla sorgente " + addr + " ...")
 	}
-	confirm := func(code, fp string) bool {
-		ans := make(chan bool, 1)
-		fyne.Do(func() {
-			d := dialog.NewConfirm("Codice di associazione: "+code,
-				"Lo stesso codice è mostrato sull'altro computer?\nImpronta: "+secure.Short(fp),
-				func(ok bool) { ans <- ok }, u.win)
-			d.SetConfirmText("Sì, è lo stesso")
-			d.SetDismissText("No")
-			d.Show()
-		})
-		return <-ans
+	confirm := u.confirmPair
+	if confirm == nil {
+		confirm = u.askCode
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	u.mu.Lock()
+	u.pairCancel = cancel
+	u.mu.Unlock()
+	u.pairBusy(true)
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-		defer cancel()
+		defer func() {
+			cancel()
+			u.mu.Lock()
+			u.pairCancel = nil
+			u.mu.Unlock()
+			fyne.Do(func() { u.pairBusy(false) })
+		}()
 		var name string
 		var err error
 		if listen {
@@ -733,6 +764,10 @@ func (u *ui) pair(listen bool) {
 		fyne.Do(func() {
 			if err != nil {
 				msg := err.Error()
+				if ctx.Err() == context.Canceled {
+					u.pairStatus.SetText("Associazione annullata.")
+					return
+				}
 				if !listen {
 					msg = mdapp.ExplainDial(err, addr)
 				} else if strings.Contains(msg, "address already in use") {
@@ -850,9 +885,9 @@ func (u *ui) refreshAddTab() {
 	}
 	if strings.HasPrefix(u.role.Selected, "Sorgente") {
 		u.addArea.Objects = []fyne.CanvasObject{u.pairHelpSrc,
-			container.NewHBox(u.listenBtn, widget.NewLabel("porta"), fixedWidth(u.pairListenPort, 90)), u.pairStatus}
+			container.NewHBox(u.listenBtn, widget.NewLabel("porta"), fixedWidth(u.pairListenPort, 90), u.pairStop), u.pairStatus}
 	} else {
-		u.addArea.Objects = []fyne.CanvasObject{u.pairHelpCli, u.pairCliRow, u.pairStatus}
+		u.addArea.Objects = []fyne.CanvasObject{u.pairHelpCli, u.pairCliRow, u.pairStop, u.pairStatus}
 	}
 	u.addArea.Refresh()
 }
@@ -896,4 +931,44 @@ func (u *ui) setLoginStart(on bool) {
 	} else {
 		u.logf("start at login: off")
 	}
+}
+
+// showAddComputer opens the page that admits (source) or joins (client) a computer.
+func (u *ui) showAddComputer() {
+	u.showWindow()
+	fyne.Do(func() {
+		if u.tabs != nil {
+			u.tabs.SelectIndex(2)
+		}
+		if u.compTabs != nil {
+			u.compTabs.SelectIndex(1)
+		}
+	})
+}
+
+// pairBusy shows the pairing in progress: the start buttons wait, Annulla appears.
+func (u *ui) pairBusy(on bool) {
+	if on {
+		u.listenBtn.Disable()
+		u.connectBtn.Disable()
+		u.pairStop.Show()
+	} else {
+		u.listenBtn.Enable()
+		u.connectBtn.Enable()
+		u.pairStop.Hide()
+	}
+}
+
+// askCode shows the pairing code and asks whether the other computer shows the same.
+func (u *ui) askCode(code, fp string) bool {
+	ans := make(chan bool, 1)
+	fyne.Do(func() {
+		d := dialog.NewConfirm("Codice di associazione: "+code,
+			"Lo stesso codice è mostrato sull'altro computer?\nImpronta: "+secure.Short(fp),
+			func(ok bool) { ans <- ok }, u.win)
+		d.SetConfirmText("Sì, è lo stesso")
+		d.SetDismissText("No")
+		d.Show()
+	})
+	return <-ans
 }
