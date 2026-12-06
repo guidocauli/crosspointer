@@ -36,6 +36,11 @@ const (
 	TBye    Type = 10 // orderly shutdown
 	TPong   Type = 12 // answer to a TPing with a payload (to measure the round trip)
 	TKey    Type = 11 // uint16 key code (Linux evdev, big-endian), uint8 down: keyboard event
+	// Clipboard, moved only when pasted: an announcement says where the last copy
+	// is, a request asks for it when an application pastes, the data answers.
+	TClipAnnounce Type = 13 // JSON ClipAnnounce
+	TClipRequest  Type = 14 // JSON ClipRequest
+	TClipData     Type = 15 // JSON ClipData
 )
 
 // Hello is exchanged right after the TLS handshake.
@@ -47,6 +52,8 @@ type Hello struct {
 	// Keyboard: from a client, "I accept keystrokes from the source"; from the
 	// source, "I share my keyboard".
 	Keyboard bool `json:"keyboard,omitempty"`
+	// Clipboard: this side shares the clipboard (both sides must).
+	Clipboard bool `json:"clipboard,omitempty"`
 	// Role is "source" or "client": there is exactly one source, and two
 	// computers claiming to be one must not talk to each other.
 	Role string `json:"role,omitempty"`
@@ -151,4 +158,28 @@ func ParseInts(b []byte, n int) ([]int, error) {
 		out[i] = int(int32(binary.BigEndian.Uint32(b[4*i:])))
 	}
 	return out, nil
+}
+
+// MaxClip is the largest clipboard text moved (bytes).
+const MaxClip = 4 << 20
+
+// ClipAnnounce says that node Origin holds the newest clipboard, version Seq.
+type ClipAnnounce struct {
+	Origin string `json:"origin"`
+	Seq    uint64 `json:"seq"`
+}
+
+// ClipRequest asks for the clipboard of Origin (answered with ClipData, same Req).
+type ClipRequest struct {
+	Req    uint32 `json:"req"`
+	Origin string `json:"origin"`
+	Seq    uint64 `json:"seq"`
+}
+
+// ClipData answers a ClipRequest.
+type ClipData struct {
+	Req  uint32 `json:"req"`
+	OK   bool   `json:"ok"`
+	Text string `json:"text,omitempty"`
+	Err  string `json:"err,omitempty"`
 }

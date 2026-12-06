@@ -49,6 +49,9 @@ type Config struct {
 	// Keyboard: a source shares its keyboard with the computer that has the
 	// cursor; a client accepts the source's keystrokes. On by default.
 	Keyboard bool `json:"keyboard"`
+	// Clipboard: copy here, paste there (text, moved only when pasted). On
+	// by default: only an explicit "clipboard": false turns it off.
+	Clipboard bool `json:"clipboard"`
 	// Front end: start hidden in the tray, begin sharing at once, desktop notifications.
 	StartMinimized bool `json:"start_minimized,omitempty"`
 	AutoRun        bool `json:"auto_run,omitempty"`
@@ -100,12 +103,14 @@ func LoadConfig(dir string) (*Config, error) {
 	}
 	// the keyboard is shared by default: only an explicit "keyboard": false turns it off
 	var keys struct {
-		Keyboard *bool `json:"keyboard"`
+		Keyboard  *bool `json:"keyboard"`
+		Clipboard *bool `json:"clipboard"`
 	}
 	if b != nil {
 		_ = json.Unmarshal(b, &keys)
 	}
 	c.Keyboard = keys.Keyboard == nil || *keys.Keyboard
+	c.Clipboard = keys.Clipboard == nil || *keys.Clipboard
 	if c.NodeID == "" {
 		r := make([]byte, 6)
 		_, _ = rand.Read(r)

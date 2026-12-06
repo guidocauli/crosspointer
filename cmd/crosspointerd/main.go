@@ -49,7 +49,8 @@ Commands:
   crosspointerd layout show                  print the screen layout (source)
   crosspointerd layout place NODE SIDE ANCHOR   put NODE to the left|right|above|below ANCHOR
   crosspointerd config set KEY VALUE         role, name, port, pair_port, source_addr (IP or IP:PORT),
-                                             listen, pair_addr, backend, screen, keyboard (on|off), debug (on|off)
+                                             listen, pair_addr, backend, screen, keyboard (on|off),
+                                             clipboard (on|off), debug (on|off)
   crosspointerd version
 
 -config DIR sets the configuration directory (default: user config dir/crosspointer);
@@ -145,6 +146,11 @@ func main() {
 			kb = "on (shares this keyboard with the computer that has the cursor)"
 		}
 		fmt.Printf("keyboard:    %s\n", kb)
+		cb := "off"
+		if cfg.Clipboard {
+			cb = "on (text copied here can be pasted on the others, moved only when pasted)"
+		}
+		fmt.Printf("clipboard:   %s\n", cb)
 		if tr, err := secure.LoadTrust(cfg.Dir()); err == nil {
 			fmt.Printf("paired with: %d computer(s) (crosspointerd trust list)\n", len(tr.List()))
 		}
@@ -384,6 +390,15 @@ func cmdConfig(cfg *app.Config, args []string) {
 			cfg.Keyboard = false
 		default:
 			fatal(fmt.Errorf("keyboard: expected on or off"))
+		}
+	case "clipboard":
+		switch strings.ToLower(args[2]) {
+		case "on", "true", "yes", "1":
+			cfg.Clipboard = true
+		case "off", "false", "no", "0":
+			cfg.Clipboard = false
+		default:
+			fatal(fmt.Errorf("clipboard: expected on or off"))
 		}
 	case "screen":
 		cfg.Screen = args[2]

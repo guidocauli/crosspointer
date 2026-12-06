@@ -66,6 +66,7 @@ func (u *ui) applyConfig() {
 	u.backend.SetSelected(c.Backend)
 	u.screen.SetText(c.Screen)
 	u.keyboard.SetChecked(c.Keyboard)
+	u.clipboard.SetChecked(c.Clipboard)
 	if c.Role == mdapp.RoleSource {
 		u.role.SetSelected("Sorgente (ha il mouse)")
 	} else {

@@ -78,6 +78,7 @@ type ui struct {
 	findBtn                  *widget.Button
 	backend                  *widget.Select
 	keyboard                 *widget.Check
+	clipboard                *widget.Check
 	optMin                   *widget.Check
 	optAuto                  *widget.Check
 	optNotify                *widget.Check
@@ -231,6 +232,8 @@ func (u *ui) build() fyne.CanvasObject {
 	u.screen.SetPlaceHolder("es. 1920x1080 (solo Wayland senza adattatore)")
 	u.keyboard = widget.NewCheck("", nil)
 	u.keyboard.SetChecked(u.cfg.Keyboard)
+	u.clipboard = widget.NewCheck("Condividi gli appunti (testo copiato qui, incollato altrove)", nil)
+	u.clipboard.SetChecked(u.cfg.Clipboard)
 	opt := func(text string, on bool, set func(bool)) *widget.Check {
 		c := widget.NewCheck(text, func(v bool) { set(v); _ = u.cfg.Save() })
 		c.SetChecked(on)
@@ -356,6 +359,7 @@ func (u *ui) start() {
 	u.cfg.Backend = u.backend.Selected
 	u.cfg.Screen = strings.TrimSpace(u.screen.Text)
 	u.cfg.Keyboard = u.keyboard.Checked
+	u.cfg.Clipboard = u.clipboard.Checked
 	if strings.HasPrefix(u.role.Selected, "Sorgente") {
 		u.cfg.Role = mdapp.RoleSource
 	} else {
@@ -892,6 +896,7 @@ func (u *ui) roleChanged() {
 		items = append(items, widget.NewFormItem("Sorgente", container.NewBorder(nil, nil, nil, container.NewHBox(u.findBtn, u.checkBtn), hostPortRow(u.sourceAddr, u.sourcePort))))
 	}
 	items = append(items, widget.NewFormItem("Tastiera", u.keyboard))
+	items = append(items, widget.NewFormItem("Appunti", u.clipboard))
 	u.form.Items = items
 	u.form.Refresh()
 	u.refreshAddTab()

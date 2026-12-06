@@ -219,6 +219,23 @@ func TestKeyboardSharedByDefault(t *testing.T) {
 	}
 }
 
+func TestClipboardSharedByDefault(t *testing.T) {
+	d := t.TempDir()
+	c, _ := LoadConfig(d)
+	if !c.Clipboard {
+		t.Fatal("a new configuration must share the clipboard")
+	}
+	_ = os.WriteFile(filepath.Join(d, "config.json"), []byte(`{"role":"client","name":"old","keyboard":false}`), 0o600)
+	if c, _ = LoadConfig(d); !c.Clipboard || c.Keyboard {
+		t.Fatalf("older configuration: clipboard %v keyboard %v", c.Clipboard, c.Keyboard)
+	}
+	c.Clipboard = false
+	_ = c.Save()
+	if c, _ = LoadConfig(d); c.Clipboard {
+		t.Fatal("an explicit off must stay off")
+	}
+}
+
 func TestNetworkWatchRunsNoProgramWithoutWiFiRules(t *testing.T) {
 	calls := 0
 	old := readSSID

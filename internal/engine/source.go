@@ -19,6 +19,7 @@ import (
 	"net"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/guidocauli/crosspointer/internal/geom"
@@ -47,6 +48,8 @@ func (l Logf) D(debug bool, format string, args ...any) {
 type SourceOptions struct {
 	// Debug adds the routine events to the log (the cursor moving between computers).
 	Debug bool
+	// ShareClipboard: the clipboard follows the copies, moved when pasted.
+	ShareClipboard bool
 	// OnEnterHook, if set, is called when the cursor goes to a peer (tests).
 	OnEnterHook func(id string, x, y int)
 	SelfID      string
@@ -80,6 +83,8 @@ type peer struct {
 	fp             string    // pinned certificate fingerprint
 	keys           bool      // the peer accepts keystrokes
 	keysTold       bool      // the reason for not typing there was already logged
+	clip           bool      // the peer shares the clipboard
+	clipSent       clipRef   // newest copy announced to it
 	slowTold       time.Time // when a slow link to it was last reported
 
 	pc *proto.Conn
@@ -119,6 +124,12 @@ type Source struct {
 
 	edge      input.EdgeBackend // non-nil when the backend reports barrier touches
 	barrDirty chan struct{}     // the barriers may need recomputing
+
+	clipLatest  clipRef // the newest copy, wherever it was made
+	clipLocal   uint64  // copies made on this computer
+	clipOffered clipRef // what the local clipboard holds (or promises)
+	clipWait    clipWaiter
+	clipFailed  atomic.Bool // the clipboard could not be watched: not shared
 }
 
 // NewSource creates a Source.
@@ -258,6 +269,7 @@ func (s *Source) Run(ctx context.Context) error {
 	s.relayoutLocked()
 	s.mu.Unlock()
 	s.o.Logf.F("keyboard: %s", s.keyStatus(nil))
+	s.clipWatch()
 	go s.notifier(ctx)
 	go s.forward(ctx)
 	go s.keepalive(ctx)
@@ -436,6 +448,7 @@ func (s *Source) tick() {
 
 // enterLocked hands the cursor to p and grabs the local mouse.
 func (s *Source) enterLocked(p *peer, x, y int) {
+	defer s.clipAnnounceLocked(p)
 	if s.o.OnEnterHook != nil {
 		s.o.OnEnterHook(p.id, x, y)
 	}
@@ -506,6 +519,7 @@ func (s *Source) releaseLocked() {
 		_ = s.o.Backend.SetGrab(false)
 		s.syncKeysLocked()
 		_ = s.o.Backend.Warp(s.park.X, s.park.Y)
+		s.clipOfferSelfLocked()
 		return
 	}
 	_ = s.o.Backend.SetGrab(false)
@@ -684,11 +698,11 @@ func (s *Source) handle(nc net.Conn) (herr error) {
 	if h.Role == proto.RoleSource {
 		return fmt.Errorf("%q is also a source: there can be only one source (set it up as a client, or stop one of the two)", h.Name)
 	}
-	p := &peer{id: h.NodeID, name: h.Name, addr: nc.RemoteAddr().String(), pc: pc, nc: nc, keys: h.Keyboard}
+	p := &peer{id: h.NodeID, name: h.Name, addr: nc.RemoteAddr().String(), pc: pc, nc: nc, keys: h.Keyboard, clip: h.Clipboard && s.clipOn()}
 	if tc, ok := nc.(*tls.Conn); ok {
 		p.fp, _ = secure.PeerFingerprint(tc)
 	}
-	if err := p.send(proto.THello, mustJSON(proto.Hello{Version: proto.Version, NodeID: s.o.SelfID, Name: s.o.Name, Keyboard: s.shares(), Role: proto.RoleSource})); err != nil {
+	if err := p.send(proto.THello, mustJSON(proto.Hello{Version: proto.Version, NodeID: s.o.SelfID, Name: s.o.Name, Keyboard: s.shares(), Clipboard: s.clipOn(), Role: proto.RoleSource})); err != nil {
 		return err
 	}
 
@@ -742,6 +756,24 @@ func (s *Source) handle(nc net.Conn) (herr error) {
 				return err
 			}
 			s.onEdge(p, v[0], v[1], geom.Dir(v[2]))
+		case proto.TClipAnnounce:
+			var a proto.ClipAnnounce
+			if json.Unmarshal(b, &a) == nil && p.clip {
+				s.mu.Lock()
+				s.clipLatest = clipRef{p.id, a.Seq} // a copy made on that client
+				p.clipSent = s.clipLatest
+				s.mu.Unlock()
+			}
+		case proto.TClipRequest:
+			var r proto.ClipRequest
+			if json.Unmarshal(b, &r) == nil && p.clip {
+				go s.serveClip(p, r)
+			}
+		case proto.TClipData:
+			var d proto.ClipData
+			if json.Unmarshal(b, &d) == nil {
+				s.clipWait.deliver(d)
+			}
 		case proto.TPong:
 			if len(b) == 8 {
 				s.roundTrip(p, time.Since(time.Unix(0, int64(binary.BigEndian.Uint64(b)))))
@@ -790,6 +822,7 @@ func (s *Source) onEdge(p *peer, x, y int, d geom.Dir) {
 			s.o.Logf.F("warp: %v", err)
 		}
 		s.armed = false
+		s.clipOfferSelfLocked()
 		s.o.Logf.D(s.o.Debug, "cursor <- back to this computer (%d,%d)", cr.X, cr.Y)
 		s.changed()
 		return
@@ -805,6 +838,7 @@ func (s *Source) onEdge(p *peer, x, y int, d geom.Dir) {
 	_ = p.send(proto.TLeave, nil)
 	s.owner = q.id
 	s.syncKeysLocked()
+	s.clipAnnounceLocked(q)
 	s.o.Logf.D(s.o.Debug, "cursor %s -> %s (%d,%d)", p.name, q.name, cr.X, cr.Y)
 	s.changed()
 }
@@ -862,4 +896,94 @@ func (s *Source) roundTrip(p *peer, rtt time.Duration) {
 	if tell {
 		s.o.Logf.F("slow link to %s: round trip %v (Wi-Fi or a busy network?): the cursor may jerk and keys may repeat there", p.name, rtt.Round(time.Millisecond))
 	}
+}
+
+// clipOn reports whether this source shares the clipboard.
+func (s *Source) clipOn() bool {
+	_, ok := s.o.Backend.(input.Clipboard)
+	return ok && s.o.ShareClipboard && !s.clipFailed.Load()
+}
+
+// clipWatch follows the copies made on this computer.
+func (s *Source) clipWatch() {
+	if !s.o.ShareClipboard {
+		return
+	}
+	cb, ok := s.o.Backend.(input.Clipboard)
+	if !ok {
+		s.o.Logf.F("clipboard: not shared, the %s input backend cannot reach it yet", s.o.Backend.Name())
+		return
+	}
+	err := cb.WatchClipboard(func() {
+		s.mu.Lock()
+		s.clipLocal++
+		s.clipLatest = clipRef{s.o.SelfID, s.clipLocal}
+		s.clipOffered = s.clipLatest // the local clipboard holds it already
+		s.mu.Unlock()
+	})
+	if err != nil {
+		s.clipFailed.Store(true)
+		s.o.Logf.F("clipboard: not shared, it cannot be watched here: %v", err)
+		return
+	}
+	s.o.Logf.F("clipboard: shared (text, moved over the network only when pasted)")
+}
+
+// clipAnnounceLocked tells p where the newest copy is, when it does not know.
+func (s *Source) clipAnnounceLocked(p *peer) {
+	l := s.clipLatest
+	if !p.clip || l.origin == "" || l.origin == p.id || p.clipSent == l {
+		return
+	}
+	if err := p.send(proto.TClipAnnounce, mustJSON(proto.ClipAnnounce{Origin: l.origin, Seq: l.seq})); err == nil {
+		p.clipSent = l
+	}
+}
+
+// clipOfferSelfLocked makes the local clipboard promise the newest copy made on
+// a client, now that the cursor is back here.
+func (s *Source) clipOfferSelfLocked() {
+	l := s.clipLatest
+	cb, ok := s.o.Backend.(input.Clipboard)
+	if !ok || !s.o.ShareClipboard || l.origin == "" || l.origin == s.o.SelfID || s.clipOffered == l {
+		return
+	}
+	s.clipOffered = l
+	go func() {
+		err := cb.OfferClipboard(func() (string, error) { return s.clipFetch(l) })
+		if err != nil {
+			s.o.Logf.F("clipboard: %v", err)
+		}
+	}()
+}
+
+// clipFetch asks the client where the copy l was made for its text.
+func (s *Source) clipFetch(l clipRef) (string, error) {
+	s.mu.Lock()
+	q := s.peers[l.origin]
+	s.mu.Unlock()
+	if q == nil {
+		return "", errors.New("clipboard: the computer where it was copied is not connected")
+	}
+	return s.clipWait.ask(l.origin, l.seq, func(r proto.ClipRequest) error {
+		return q.send(proto.TClipRequest, mustJSON(r))
+	})
+}
+
+// serveClip answers p, which pastes: from this computer's clipboard or, for a
+// copy made on another client, by asking that client.
+func (s *Source) serveClip(p *peer, r proto.ClipRequest) {
+	var text string
+	var err error
+	if r.Origin == s.o.SelfID {
+		cb, ok := s.o.Backend.(input.Clipboard)
+		if !ok {
+			err = errors.New("no clipboard here")
+		} else {
+			text, err = cb.ReadClipboard()
+		}
+	} else {
+		text, err = s.clipFetch(clipRef{r.Origin, r.Seq})
+	}
+	_ = p.send(proto.TClipData, mustJSON(clipAnswer(r.Req, text, err)))
 }

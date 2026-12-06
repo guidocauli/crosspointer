@@ -1,9 +1,9 @@
 # CrossPointer 2026.12.4 - Guido Cauli <guido.cauli@gmail.com>
 
 Condivide un solo mouse tra più computer in rete, su sistemi operativi diversi,
-come se i loro schermi fossero un unico desktop esteso. Questa prima fase
-riguarda **solo il mouse** (movimento, pulsanti, rotella); tastiera e
-trascinamento dei file non sono ancora inclusi.
+come se i loro schermi fossero un unico desktop esteso: il mouse, la
+tastiera (opzionale) e gli appunti di testo. Il trascinamento dei file non è
+ancora incluso.
 
 ## Come funziona
 
@@ -142,6 +142,16 @@ La tastiera del sorgente segue il mouse: i tasti vanno al computer in cui si tro
 - GNOME/KDE (portal): il consenso del desktop include la tastiera. macOS: serve anche il permesso Monitoraggio input.
 - ION: serve la patch aggiornata (`ion-condivisione-mouse.patch`, comandi `share-keys` e `share-key`).
 
+## Appunti condivisi
+
+Il testo copiato su un computer si incolla su qualunque altro: si copia dove si trova il mouse, ci si sposta, si incolla. Il testo **passa in rete solo quando lo si incolla**: alla copia viaggia soltanto l'avviso "ci sono appunti nuovi su quel computer", e il contenuto resta dov'era finché un programma non lo chiede. Tra due client passa attraverso la sorgente, sulla stessa connessione cifrata. Il contenuto non finisce mai nei log.
+
+- È attiva di default; si spegne con la casella "Appunti" nella GUI o con `crosspointerd config set clipboard off` (vale per quel computer: perché il testo passi, devono averla accesa entrambi).
+- Solo testo, fino a 4 MiB.
+- Se il computer dove è stato copiato il testo non risponde, l'incolla attende al massimo 2 secondi e poi non incolla nulla.
+- I gestori di appunti (Klipper, CopyQ, la cronologia Win+V, cliphist...) leggono subito ogni nuova copia: con uno di loro attivo il testo viaggia già quando il cursore arriva, non all'incolla.
+- Sistemi: X11, Windows e macOS. Su Wayland (Core:WM, Niri, GNOME, KDE) arriverà nelle prossime fasi; per ora il log dice "the ... input backend cannot reach it yet". macOS non è stato provato su un Mac reale.
+
 ## Avvio in background all'accesso
 
 Nella GUI, Opzioni avanzate › «Avvia CrossPointer in background all'accesso al sistema»: a ogni accesso CrossPointer parte nascosto nell'area di notifica e avvia subito la condivisione, nel ruolo (sorgente o client) e nel contesto salvati. Aprendolo a mano compare la copia già attiva. Da riga di comando `crosspointerd autostart on|off|status` fa lo stesso con il servizio senza finestra (`crosspointerd run`), utile sui computer senza area di notifica.
@@ -204,7 +214,7 @@ I movimenti del mouse partono al massimo ogni 4 ms (sommati), mentre tasti, puls
 
 ## Limiti noti di questa versione
 
-- Niente clipboard né trascinamento di file; la tastiera è opzionale (vedi sotto).
+- Niente trascinamento di file; tastiera e appunti sono opzionali (vedi sopra). Appunti: solo testo, e per ora non su Wayland.
 - Tastiera: i tasti viaggiano come tasti fisici e ogni computer applica il proprio layout. Un tasto tenuto premuto mentre il mouse cambia schermo può restare incastrato su X11/evdev (Windows e macOS lo gestiscono). Windows non permette di catturare Ctrl+Alt+Canc e alcune combinazioni col tasto Windows. Backend portal: la tastiera è catturata insieme al puntatore per tutta la sessione. macOS e Windows reali non sono stati provati.
 - Topologia a stella con un'unica sorgente; la scoperta automatica (mDNS) e più
   mouse fisici su macchine diverse non ci sono ancora.

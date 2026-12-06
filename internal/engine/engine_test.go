@@ -47,6 +47,13 @@ type rig struct {
 	dirS   string
 	cliFP  string
 	edge   *input.FakeEdge
+
+	ctx   context.Context
+	addr  string           // where the source listens
+	idS   *secure.Identity // the source's identity
+	trS   *secure.Trust
+	logf  func(string, ...any)
+	copts ClientOptions // the options of the first client (for more clients)
 }
 
 // newRig wires a source and one client over real mutually authenticated TLS.
@@ -113,7 +120,7 @@ func newRigEdge(t *testing.T, trusted, edge bool, opts ...func(*SourceOptions, *
 	}
 	go cli.Run(ctx, conn)
 	t.Cleanup(cancel)
-	return &rig{src, srcB, cli, cliB, cancel, dirS, idC.Fingerprint, fe}
+	return &rig{src, srcB, cli, cliB, cancel, dirS, idC.Fingerprint, fe, ctx, ln.Addr().String(), idS, trS, logf, co}
 }
 
 func TestCursorRoundTrip(t *testing.T) {

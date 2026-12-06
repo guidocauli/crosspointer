@@ -140,6 +140,9 @@ type Windows struct {
 	preHeld sync.Map // virtual keys already down when the keyboard was captured
 	tid     uint32
 	mu      sync.Mutex
+
+	clipMu sync.Mutex
+	cb     *winClip // clipboard window, created at first use
 }
 
 // the hook procedure is a plain callback and cannot carry a receiver
@@ -464,6 +467,12 @@ func (w *Windows) Close() error {
 	if w.tid != 0 {
 		pPostThreadMessage.Call(uintptr(w.tid), wmQuit, 0, 0)
 	}
+	w.clipMu.Lock()
+	if w.cb != nil {
+		w.cb.close()
+		w.cb = nil
+	}
+	w.clipMu.Unlock()
 	return nil
 }
 

@@ -4,9 +4,11 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/guidocauli/crosspointer/internal/geom"
@@ -17,10 +19,12 @@ import (
 // ClientOptions configures a Client.
 type ClientOptions struct {
 	// Debug adds the routine events to the log (the cursor arriving and leaving).
-	Debug   bool
-	SelfID  string
-	Name    string
-	Backend input.Backend
+	Debug bool
+	// ShareClipboard: the clipboard follows the copies, moved when pasted.
+	ShareClipboard bool
+	SelfID         string
+	Name           string
+	Backend        input.Backend
 	// AcceptKeyboard lets the source type on this computer (keystrokes are
 	// injected while the cursor is here). Off by default: injected keys are a
 	// much stronger power than injected mouse movement.
@@ -39,6 +43,11 @@ type ClientOptions struct {
 // Client is the role of a computer that receives the cursor.
 type Client struct {
 	o ClientOptions
+
+	clipSrc    bool   // the connected source shares the clipboard (under mu)
+	clipLocal  uint64 // copies made on this computer (under mu)
+	clipWait   clipWaiter
+	clipFailed atomic.Bool // the clipboard could not be watched: not shared
 
 	mu       sync.Mutex
 	layout   *geom.Layout
@@ -90,7 +99,7 @@ func (c *Client) Run(ctx context.Context, nc net.Conn) error {
 		return err
 	}
 	pc := proto.NewConn(nc)
-	hello := proto.Hello{Version: proto.Version, NodeID: c.o.SelfID, Name: c.o.Name, Monitors: mons, Keyboard: c.accepts(), Role: proto.RoleClient}
+	hello := proto.Hello{Version: proto.Version, NodeID: c.o.SelfID, Name: c.o.Name, Monitors: mons, Keyboard: c.accepts(), Clipboard: c.clipOn(), Role: proto.RoleClient}
 	if err := pc.WriteJSON(proto.THello, hello); err != nil {
 		return err
 	}
@@ -126,6 +135,14 @@ func (c *Client) Run(ctx context.Context, nc net.Conn) error {
 		kb = "off (this input backend cannot type)"
 	}
 	c.o.Logf.F("connected to source %s, keyboard: %s", sh.Name, kb)
+	c.mu.Lock()
+	c.clipSrc = sh.Clipboard && c.clipOn()
+	c.mu.Unlock()
+	defer func() {
+		c.mu.Lock()
+		c.clipSrc = false
+		c.mu.Unlock()
+	}()
 	c.state(true, false)
 	defer c.state(false, false)
 	defer c.releaseAll()
@@ -217,6 +234,24 @@ func (c *Client) handle(t proto.Type, b []byte) error {
 			return err
 		}
 		c.inj.do(func() { c.injected("wheel", c.o.Backend.Wheel(v[0], v[1])) })
+	case proto.TClipAnnounce:
+		var a proto.ClipAnnounce
+		if json.Unmarshal(b, &a) == nil && a.Origin != c.o.SelfID {
+			c.clipOffer(clipRef{a.Origin, a.Seq})
+		}
+		return nil
+	case proto.TClipRequest:
+		var r proto.ClipRequest
+		if json.Unmarshal(b, &r) == nil {
+			go c.serveClip(r)
+		}
+		return nil
+	case proto.TClipData:
+		var d proto.ClipData
+		if json.Unmarshal(b, &d) == nil {
+			c.clipWait.deliver(d)
+		}
+		return nil
 	case proto.TPing:
 		if len(b) > 0 { // the source measures the round trip: answer at once
 			c.mu.Lock()
@@ -504,6 +539,7 @@ func (c *Client) Prepare() error {
 		return err
 	}
 	c.started = true
+	c.clipWatch()
 	if c.o.AcceptKeyboard {
 		if pr, ok := c.o.Backend.(input.KeyboardProber); ok {
 			if err := pr.ProbeKeyboard(); err != nil {
@@ -512,4 +548,77 @@ func (c *Client) Prepare() error {
 		}
 	}
 	return nil
+}
+
+// clipOn reports whether this client shares the clipboard.
+func (c *Client) clipOn() bool {
+	_, ok := c.o.Backend.(input.Clipboard)
+	return ok && c.o.ShareClipboard && !c.clipFailed.Load()
+}
+
+// clipWatch tells the source about the copies made here (just "there is a new
+// one": the text stays here until someone pastes it).
+func (c *Client) clipWatch() {
+	if !c.o.ShareClipboard {
+		return
+	}
+	cb, ok := c.o.Backend.(input.Clipboard)
+	if !ok {
+		c.o.Logf.F("clipboard: not shared, the %s input backend cannot reach it yet", c.o.Backend.Name())
+		return
+	}
+	err := cb.WatchClipboard(func() {
+		c.mu.Lock()
+		c.clipLocal++
+		seq, on, pc := c.clipLocal, c.clipSrc, c.pc
+		c.mu.Unlock()
+		if on && pc != nil {
+			_ = c.write(pc, proto.TClipAnnounce, mustJSON(proto.ClipAnnounce{Origin: c.o.SelfID, Seq: seq}))
+		}
+	})
+	if err != nil {
+		c.clipFailed.Store(true)
+		c.o.Logf.F("clipboard: not shared, it cannot be watched here: %v", err)
+		return
+	}
+	c.o.Logf.F("clipboard: shared (text, moved over the network only when pasted)")
+}
+
+// clipOffer makes the local clipboard promise the copy l, fetched at the paste.
+func (c *Client) clipOffer(l clipRef) {
+	cb, ok := c.o.Backend.(input.Clipboard)
+	if !ok || !c.o.ShareClipboard {
+		return
+	}
+	go func() {
+		err := cb.OfferClipboard(func() (string, error) {
+			c.mu.Lock()
+			on, pc := c.clipSrc, c.pc
+			c.mu.Unlock()
+			if !on || pc == nil {
+				return "", errors.New("clipboard: not connected to the source")
+			}
+			return c.clipWait.ask(l.origin, l.seq, func(r proto.ClipRequest) error {
+				return c.write(pc, proto.TClipRequest, mustJSON(r))
+			})
+		})
+		if err != nil {
+			c.o.Logf.F("clipboard: %v", err)
+		}
+	}()
+}
+
+// serveClip answers the source, which asks for the text copied here.
+func (c *Client) serveClip(r proto.ClipRequest) {
+	var text string
+	err := errors.New("no clipboard here")
+	if cb, ok := c.o.Backend.(input.Clipboard); ok {
+		text, err = cb.ReadClipboard()
+	}
+	c.mu.Lock()
+	pc := c.pc
+	c.mu.Unlock()
+	if pc != nil {
+		_ = c.write(pc, proto.TClipData, mustJSON(clipAnswer(r.Req, text, err)))
+	}
 }

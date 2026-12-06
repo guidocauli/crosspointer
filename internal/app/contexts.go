@@ -171,7 +171,7 @@ func (c *Contexts) copySettings(from, dstDir string) error {
 	dst := &Config{dir: dstDir}
 	*dst = Config{
 		Role: src.Role, Listen: src.Listen, SourceAddr: src.SourceAddr, PairAddr: src.PairAddr, Backend: src.Backend,
-		Screen: src.Screen, Keyboard: src.Keyboard, StartMinimized: src.StartMinimized, AutoRun: src.AutoRun, NoNotify: src.NoNotify,
+		Screen: src.Screen, Keyboard: src.Keyboard, Clipboard: src.Clipboard, StartMinimized: src.StartMinimized, AutoRun: src.AutoRun, NoNotify: src.NoNotify,
 		Name: src.Name, dir: dstDir,
 	}
 	return dst.Save()

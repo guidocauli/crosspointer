@@ -1,0 +1,46 @@
+# CrossPointer - Guido Cauli <guido.cauli@gmail.com>
+#
+# Builds and tests every push to main on Linux, Windows and macOS.
+# Nothing is released.
+name: check
+
+on:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Linux dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libgl1-mesa-dev xorg-dev xvfb libxkbcommon-dev libwayland-dev wayland-protocols pkg-config dbus libei-dev
+      - name: Format and vet
+        if: runner.os == 'Linux'
+        run: |
+          test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+          go vet ./...
+      - name: Build
+        run: CGO_ENABLED=1 go build ./...
+      - name: Test
+        if: runner.os == 'Linux'
+        run: xvfb-run -a go test -count=1 ./...
+      - name: Test the input backends and the engine
+        if: runner.os != 'Linux'
+        run: go test -count=1 -v -run 'Clipboard|Clip' ./internal/input ./internal/engine

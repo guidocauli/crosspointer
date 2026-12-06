@@ -483,6 +483,7 @@ func (w *wizard) startRun() {
 		u.screen.SetText(cfg.Screen)
 		u.backend.SetSelected(cfg.Backend)
 		u.keyboard.SetChecked(cfg.Keyboard)
+		u.clipboard.SetChecked(cfg.Clipboard)
 		u.sourceAddr.SetText(cfg.SourceAddr)
 		if w.role == mdapp.RoleSource {
 			u.role.SetSelected("Sorgente (ha il mouse)")

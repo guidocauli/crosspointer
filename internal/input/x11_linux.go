@@ -5,6 +5,7 @@ package input
 import (
 	"errors"
 	"fmt"
+	"os"
 	"sync"
 	"time"
 
@@ -37,11 +38,16 @@ type X11 struct {
 	wheelX   int
 	wheelY   int
 	done     chan struct{}
+
+	display string // $DISPLAY when opened: the clipboard connection uses it too
+	clipMu  sync.Mutex
+	cb      *x11Clip // clipboard connection, opened at first use
 }
 
 // NewX11 connects to the X server named by $DISPLAY.
 func NewX11() (*X11, error) {
-	c, err := xgb.NewConn()
+	display := os.Getenv("DISPLAY")
+	c, err := xgb.NewConnDisplay(display)
 	if err != nil {
 		return nil, fmt.Errorf("x11: %w", err)
 	}
@@ -52,7 +58,7 @@ func NewX11() (*X11, error) {
 	_ = randr.Init(c) // optional
 	scr := xproto.Setup(c).DefaultScreen(c)
 	b := &X11{
-		x: c, root: scr.Root, scrW: int(scr.WidthInPixels), scrH: int(scr.HeightInPixels),
+		x: c, display: display, root: scr.Root, scrW: int(scr.WidthInPixels), scrH: int(scr.HeightInPixels),
 		events: make(chan Event, 1024), done: make(chan struct{}), keysDown: map[byte]bool{},
 	}
 	b.center = [2]int{b.scrW / 2, b.scrH / 2}
@@ -425,6 +431,12 @@ func (b *X11) Wheel(dx, dy int) error {
 func (b *X11) Close() error {
 	_ = b.SetGrab(false)
 	_ = b.SetKeyboardGrab(false)
+	b.clipMu.Lock()
+	if b.cb != nil {
+		b.cb.close()
+		b.cb = nil
+	}
+	b.clipMu.Unlock()
 	b.x.Close()
 	return nil
 }

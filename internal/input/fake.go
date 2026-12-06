@@ -1,6 +1,7 @@
 package input
 
 import (
+	"errors"
 	"fmt"
 	"sync"
 
@@ -24,6 +25,11 @@ type Fake struct {
 	kgrab   bool
 	KeyGrab []bool          // history of SetKeyboardGrab calls
 	keys    map[uint16]bool // keys held by injection
+
+	clip      string                 // local clipboard text
+	clipFetch func() (string, error) // set by OfferClipboard: the text is elsewhere
+	clipWatch func()
+	Offers    int // OfferClipboard calls
 }
 
 // NewFake creates a fake backend with the given monitors; the cursor starts at (0,0).
@@ -243,4 +249,61 @@ func (f *Fake) KeysHeld() []uint16 {
 		out = append(out, k)
 	}
 	return out
+}
+
+// WatchClipboard implements Clipboard.
+func (f *Fake) WatchClipboard(changed func()) error {
+	f.mu.Lock()
+	f.clipWatch = changed
+	f.mu.Unlock()
+	return nil
+}
+
+// ReadClipboard implements Clipboard (what an application pasting here gets,
+// without going through the network: the local text).
+func (f *Fake) ReadClipboard() (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.clipFetch != nil {
+		return "", errors.New("the clipboard holds a remote text")
+	}
+	return f.clip, nil
+}
+
+// OfferClipboard implements Clipboard.
+func (f *Fake) OfferClipboard(fetch func() (string, error)) error {
+	f.mu.Lock()
+	f.clipFetch = fetch
+	f.Offers++
+	f.mu.Unlock()
+	return nil
+}
+
+// Copy simulates an application copying text here.
+func (f *Fake) Copy(text string) {
+	f.mu.Lock()
+	f.clip, f.clipFetch = text, nil
+	w := f.clipWatch
+	f.mu.Unlock()
+	if w != nil {
+		w()
+	}
+}
+
+// Paste simulates an application pasting here: a remote text is fetched now.
+func (f *Fake) Paste() (string, error) {
+	f.mu.Lock()
+	fetch, text := f.clipFetch, f.clip
+	f.mu.Unlock()
+	if fetch != nil {
+		return fetch()
+	}
+	return text, nil
+}
+
+// OfferCount returns how many times OfferClipboard was called.
+func (f *Fake) OfferCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.Offers
 }
