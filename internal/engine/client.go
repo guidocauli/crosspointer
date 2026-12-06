@@ -20,6 +20,8 @@ import (
 type ClientOptions struct {
 	// Debug adds the routine events to the log (the cursor arriving and leaving).
 	Debug bool
+	// Clipboard is the system clipboard; nil: the backend's, if it has one.
+	Clipboard input.Clipboard
 	// ShareClipboard: the clipboard follows the copies, moved when pasted.
 	ShareClipboard bool
 	SelfID         string
@@ -551,8 +553,17 @@ func (c *Client) Prepare() error {
 }
 
 // clipOn reports whether this client shares the clipboard.
+// clipboard returns the system clipboard, if this computer reaches one.
+func (c *Client) clipboard() (input.Clipboard, bool) {
+	if c.o.Clipboard != nil {
+		return c.o.Clipboard, true
+	}
+	cb, ok := c.o.Backend.(input.Clipboard)
+	return cb, ok
+}
+
 func (c *Client) clipOn() bool {
-	_, ok := c.o.Backend.(input.Clipboard)
+	_, ok := c.clipboard()
 	return ok && c.o.ShareClipboard && !c.clipFailed.Load()
 }
 
@@ -562,7 +573,7 @@ func (c *Client) clipWatch() {
 	if !c.o.ShareClipboard {
 		return
 	}
-	cb, ok := c.o.Backend.(input.Clipboard)
+	cb, ok := c.clipboard()
 	if !ok {
 		c.o.Logf.F("clipboard: not shared, the %s input backend cannot reach it yet", c.o.Backend.Name())
 		return
@@ -586,7 +597,7 @@ func (c *Client) clipWatch() {
 
 // clipOffer makes the local clipboard promise the copy l, fetched at the paste.
 func (c *Client) clipOffer(l clipRef) {
-	cb, ok := c.o.Backend.(input.Clipboard)
+	cb, ok := c.clipboard()
 	if !ok || !c.o.ShareClipboard {
 		return
 	}
@@ -612,7 +623,7 @@ func (c *Client) clipOffer(l clipRef) {
 func (c *Client) serveClip(r proto.ClipRequest) {
 	var text string
 	err := errors.New("no clipboard here")
-	if cb, ok := c.o.Backend.(input.Clipboard); ok {
+	if cb, ok := c.clipboard(); ok {
 		text, err = cb.ReadClipboard()
 	}
 	c.mu.Lock()

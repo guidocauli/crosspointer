@@ -53,20 +53,31 @@ func Run(ctx context.Context, cfg *Config, cb Callbacks, started func(*Runtime))
 	cb.Logf.F("%s, context dir %s", Banner(), cfg.Dir())
 	cb.Logf.F("input backend: %s", be.Name())
 
+	var clip input.Clipboard
+	if cfg.Clipboard {
+		c, done, err := input.NewClipboard(be)
+		if err != nil {
+			cb.Logf.F("clipboard: not shared: %v", err)
+		} else {
+			defer done()
+			clip = c
+		}
+	}
+
 	rt := &Runtime{Cfg: cfg}
 	switch cfg.Role {
 	case RoleSource:
-		return runSource(ctx, cfg, cb, rt, id, trust, be, started)
+		return runSource(ctx, cfg, cb, rt, id, trust, be, clip, started)
 	case RoleClient:
-		return runClient(ctx, cfg, cb, rt, id, trust, be, started)
+		return runClient(ctx, cfg, cb, rt, id, trust, be, clip, started)
 	}
 	return fmt.Errorf("unknown role %q", cfg.Role)
 }
 
-func runSource(ctx context.Context, cfg *Config, cb Callbacks, rt *Runtime, id *secure.Identity, trust *secure.Trust, be input.Backend, started func(*Runtime)) error {
+func runSource(ctx context.Context, cfg *Config, cb Callbacks, rt *Runtime, id *secure.Identity, trust *secure.Trust, be input.Backend, clip input.Clipboard, started func(*Runtime)) error {
 	layout := cfg.Layout
 	src := engine.NewSource(engine.SourceOptions{
-		Debug: cfg.DebugOn(), ShareClipboard: cfg.Clipboard, SelfID: cfg.NodeID, Name: cfg.Name, Layout: &layout, Backend: be, ShareKeyboard: cfg.Keyboard, Logf: cb.Logf, Trusted: trust.Has,
+		Debug: cfg.DebugOn(), Clipboard: clip, ShareClipboard: clip != nil, SelfID: cfg.NodeID, Name: cfg.Name, Layout: &layout, Backend: be, ShareKeyboard: cfg.Keyboard, Logf: cb.Logf, Trusted: trust.Has,
 		OnChange: func() {
 			cfg.SetLayout(rt.Source.Layout())
 			cfg.NoteHosts(rt.Source.Peers(), time.Now())
@@ -113,7 +124,7 @@ func runSource(ctx context.Context, cfg *Config, cb Callbacks, rt *Runtime, id *
 	}
 }
 
-func runClient(ctx context.Context, cfg *Config, cb Callbacks, rt *Runtime, id *secure.Identity, trust *secure.Trust, be input.Backend, started func(*Runtime)) error {
+func runClient(ctx context.Context, cfg *Config, cb Callbacks, rt *Runtime, id *secure.Identity, trust *secure.Trust, be input.Backend, clip input.Clipboard, started func(*Runtime)) error {
 	if cfg.SourceAddr == "" && cfg.NoDiscovery {
 		return errors.New("source address not set (and looking for the source on the network is off)")
 	}
@@ -122,7 +133,7 @@ func runClient(ctx context.Context, cfg *Config, cb Callbacks, rt *Runtime, id *
 		pinned = cfg.SourceID
 	}
 	cli := engine.NewClient(engine.ClientOptions{
-		Debug: cfg.DebugOn(), ShareClipboard: cfg.Clipboard, SelfID: cfg.NodeID, Name: cfg.Name, Backend: be, AcceptKeyboard: cfg.Keyboard, Logf: cb.Logf, OnState: cb.OnState,
+		Debug: cfg.DebugOn(), Clipboard: clip, ShareClipboard: clip != nil, SelfID: cfg.NodeID, Name: cfg.Name, Backend: be, AcceptKeyboard: cfg.Keyboard, Logf: cb.Logf, OnState: cb.OnState,
 		SourceID: pinned,
 		OnSource: func(id string) {
 			cfg.SourceID, cfg.SourceIDAddr = id, cfg.SourceAddr

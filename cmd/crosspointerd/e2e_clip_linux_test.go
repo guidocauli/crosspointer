@@ -4,14 +4,17 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/guidocauli/crosspointer/internal/input"
+	"github.com/guidocauli/crosspointer/internal/wlclip"
 )
 
 // xapp opens a clipboard user on display num: it copies and pastes like an
@@ -29,19 +32,55 @@ func xapp(t *testing.T, num string) *input.X11 {
 	return b
 }
 
+// clipApp copies and pastes like an application of one computer.
+type clipApp interface {
+	OfferClipboard(fetch func() (string, error)) error
+	ReadClipboard() (string, error)
+}
+
+type wlApp struct{ k *wlclip.Clipboard }
+
+func (w wlApp) OfferClipboard(f func() (string, error)) error { return w.k.Offer(f) }
+func (w wlApp) ReadClipboard() (string, error)                { return w.k.Read() }
+
 func TestEndToEndClipboard(t *testing.T) {
 	startX(t, "89", "1280x800")
 	startX(t, "90", "1024x768")
+	clipCase(t, "24830", "90", "", func() clipApp { return xapp(t, "90") })
+}
+
+// TestIONClipboard: the same between an X11 source and a nested ION client
+// (data-control protocol). Enable with CROSSPOINTER_ION_DISPLAY like TestIONClient.
+func TestIONClipboard(t *testing.T) {
+	if os.Getenv("CROSSPOINTER_ION_DISPLAY") == "" {
+		t.Skip("set CROSSPOINTER_ION_DISPLAY (nested ION on Xvfb)")
+	}
+	startX(t, "89", "1280x800")
+	clipCase(t, "24840", "", "ion", func() clipApp {
+		k, err := wlclip.New()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(k.Close)
+		return wlApp{k}
+	})
+}
+
+func clipCase(t *testing.T, port, cdisp, cbackend string, clientApp func() clipApp) {
+	p2 := fmt.Sprint(atoi(port) + 1)
 	bin := filepath.Join(t.TempDir(), "crosspointerd")
 	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
 		t.Fatalf("build: %v\n%s", err, out)
 	}
 	dirS, dirC := t.TempDir(), t.TempDir()
 	run(t, bin, dirS, "89", "", "config", "set", "name", "source-pc")
-	run(t, bin, dirS, "89", "", "config", "set", "listen", "127.0.0.1:24830")
-	run(t, bin, dirS, "89", "", "config", "set", "pair_addr", "127.0.0.1:24831")
-	run(t, bin, dirC, "90", "", "config", "set", "name", "client-pc")
-	run(t, bin, dirC, "90", "", "config", "set", "source_addr", "127.0.0.1:24830")
+	run(t, bin, dirS, "89", "", "config", "set", "listen", "127.0.0.1:"+port)
+	run(t, bin, dirS, "89", "", "config", "set", "pair_addr", "127.0.0.1:"+p2)
+	run(t, bin, dirC, cdisp, "", "config", "set", "name", "client-pc")
+	run(t, bin, dirC, cdisp, "", "config", "set", "source_addr", "127.0.0.1:"+port)
+	if cbackend != "" {
+		run(t, bin, dirC, cdisp, "", "config", "set", "backend", cbackend)
+	}
 	run(t, bin, dirS, "", "", "config", "set", "role", "source")
 	listen := exec.Command(bin, "-config", dirS, "pair", "listen")
 	listen.Env = append(os.Environ(), "DISPLAY=:89", "WAYLAND_DISPLAY=")
@@ -52,7 +91,7 @@ func TestEndToEndClipboard(t *testing.T) {
 		t.Fatal(err)
 	}
 	time.Sleep(500 * time.Millisecond)
-	run(t, bin, dirC, "90", "y\n", "pair", "connect", "127.0.0.1:24831")
+	run(t, bin, dirC, cdisp, "y\n", "pair", "connect", "127.0.0.1:"+p2)
 	if err := listen.Wait(); err != nil {
 		t.Fatalf("pair listen: %v\n%s", err, lout.String())
 	}
@@ -61,7 +100,10 @@ func TestEndToEndClipboard(t *testing.T) {
 	defer cancel()
 	start := func(dir, display, role string) *syncBuf {
 		cmd := exec.CommandContext(ctx, bin, "-config", dir, role)
-		cmd.Env = append(os.Environ(), "DISPLAY=:"+display, "WAYLAND_DISPLAY=", "CROSSPOINTER_DEBUG=1")
+		cmd.Env = append(os.Environ(), "CROSSPOINTER_DEBUG=1")
+		if display != "" {
+			cmd.Env = append(cmd.Env, "DISPLAY=:"+display, "WAYLAND_DISPLAY=")
+		}
 		b := &syncBuf{}
 		cmd.Stdout, cmd.Stderr = b, b
 		if err := cmd.Start(); err != nil {
@@ -71,7 +113,7 @@ func TestEndToEndClipboard(t *testing.T) {
 	}
 	slog := start(dirS, "89", "source")
 	time.Sleep(700 * time.Millisecond)
-	clog := start(dirC, "90", "client")
+	clog := start(dirC, cdisp, "client")
 	defer func() {
 		if t.Failed() {
 			t.Logf("source log:\n%s\nclient log:\n%s", slog.String(), clog.String())
@@ -79,7 +121,7 @@ func TestEndToEndClipboard(t *testing.T) {
 	}()
 	eventually(t, "client connected", func() bool { return strings.Contains(slog.String(), "peer client-pc connected") })
 	src := openX(t, "89")
-	appS, appC := xapp(t, "89"), xapp(t, "90")
+	appS, appC := xapp(t, "89"), clientApp()
 
 	// copied on the source, pasted on the client
 	const one, two = "copiato sulla sorgente ✓", "copiato sul client ✓"
@@ -111,3 +153,5 @@ func TestEndToEndClipboard(t *testing.T) {
 		}
 	}
 }
+
+func atoi(s string) int { n, _ := strconv.Atoi(s); return n }

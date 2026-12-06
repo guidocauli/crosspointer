@@ -16,3 +16,13 @@ type Clipboard interface {
 	// seconds) when an application pastes it.
 	OfferClipboard(fetch func() (string, error)) error
 }
+
+// NewClipboard returns the clipboard of this desktop: the backend's own when
+// it has one, otherwise (Linux Wayland) the compositor's data-control
+// protocol. The second result, when not nil, is to be closed at the end.
+func NewClipboard(be Backend) (Clipboard, func(), error) {
+	if cb, ok := be.(Clipboard); ok {
+		return cb, func() {}, nil
+	}
+	return newSystemClipboard(be)
+}

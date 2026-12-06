@@ -48,6 +48,8 @@ func (l Logf) D(debug bool, format string, args ...any) {
 type SourceOptions struct {
 	// Debug adds the routine events to the log (the cursor moving between computers).
 	Debug bool
+	// Clipboard is the system clipboard; nil: the backend's, if it has one.
+	Clipboard input.Clipboard
 	// ShareClipboard: the clipboard follows the copies, moved when pasted.
 	ShareClipboard bool
 	// OnEnterHook, if set, is called when the cursor goes to a peer (tests).
@@ -899,8 +901,17 @@ func (s *Source) roundTrip(p *peer, rtt time.Duration) {
 }
 
 // clipOn reports whether this source shares the clipboard.
+// clipboard returns the system clipboard, if this computer reaches one.
+func (s *Source) clipboard() (input.Clipboard, bool) {
+	if s.o.Clipboard != nil {
+		return s.o.Clipboard, true
+	}
+	cb, ok := s.o.Backend.(input.Clipboard)
+	return cb, ok
+}
+
 func (s *Source) clipOn() bool {
-	_, ok := s.o.Backend.(input.Clipboard)
+	_, ok := s.clipboard()
 	return ok && s.o.ShareClipboard && !s.clipFailed.Load()
 }
 
@@ -909,7 +920,7 @@ func (s *Source) clipWatch() {
 	if !s.o.ShareClipboard {
 		return
 	}
-	cb, ok := s.o.Backend.(input.Clipboard)
+	cb, ok := s.clipboard()
 	if !ok {
 		s.o.Logf.F("clipboard: not shared, the %s input backend cannot reach it yet", s.o.Backend.Name())
 		return
@@ -944,7 +955,7 @@ func (s *Source) clipAnnounceLocked(p *peer) {
 // a client, now that the cursor is back here.
 func (s *Source) clipOfferSelfLocked() {
 	l := s.clipLatest
-	cb, ok := s.o.Backend.(input.Clipboard)
+	cb, ok := s.clipboard()
 	if !ok || !s.o.ShareClipboard || l.origin == "" || l.origin == s.o.SelfID || s.clipOffered == l {
 		return
 	}
@@ -976,7 +987,7 @@ func (s *Source) serveClip(p *peer, r proto.ClipRequest) {
 	var text string
 	var err error
 	if r.Origin == s.o.SelfID {
-		cb, ok := s.o.Backend.(input.Clipboard)
+		cb, ok := s.clipboard()
 		if !ok {
 			err = errors.New("no clipboard here")
 		} else {
