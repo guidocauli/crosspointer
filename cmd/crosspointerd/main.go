@@ -96,7 +96,7 @@ func main() {
 	}
 	env := app.NetEnv{}
 	if args[0] == "source" || args[0] == "client" {
-		env = app.CurrentNet() // only a service needs to look at the network
+		env = cx.NetFor() // only a service needs to look at the network
 	}
 	cname, err := cx.Resolve(*ctxFlag, env)
 	if err != nil {

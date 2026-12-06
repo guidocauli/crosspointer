@@ -320,8 +320,48 @@ func (c *Contexts) Resolve(pinned string, env NetEnv) (string, error) {
 	return c.Active, nil
 }
 
-// CurrentNet reads the networks of the running interfaces and the Wi-Fi name.
+// CurrentNet reads the networks of the running interfaces and the Wi-Fi name
+// (to show it or to make a rule out of it).
 func CurrentNet() NetEnv {
+	e := currentIfaces()
+	e.SSID = readSSID()
+	return e
+}
+
+// NetFor reads what the rules of c need: the interfaces always (cheap), the
+// Wi-Fi name only if a context has a Wi-Fi rule, since reading it runs an
+// external program (netsh on Windows, nmcli on Linux).
+func (c *Contexts) NetFor() NetEnv {
+	e := currentIfaces()
+	for _, it := range c.Items {
+		if len(it.SSIDs) > 0 {
+			e.SSID = cachedSSID()
+			break
+		}
+	}
+	return e
+}
+
+// readSSID runs the external program that tells the Wi-Fi name (replaceable in tests).
+var readSSID = currentSSID
+
+var ssidCache struct {
+	sync.Mutex
+	at   time.Time
+	ssid string
+}
+
+// cachedSSID reads the Wi-Fi name at most every 30 seconds.
+func cachedSSID() string {
+	ssidCache.Lock()
+	defer ssidCache.Unlock()
+	if time.Since(ssidCache.at) > 30*time.Second {
+		ssidCache.ssid, ssidCache.at = readSSID(), time.Now()
+	}
+	return ssidCache.ssid
+}
+
+func currentIfaces() NetEnv {
 	var e NetEnv
 	if ifs, err := net.Interfaces(); err == nil {
 		for _, ifc := range ifs {
@@ -336,7 +376,6 @@ func CurrentNet() NetEnv {
 			}
 		}
 	}
-	e.SSID = currentSSID()
 	return e
 }
 
@@ -354,6 +393,7 @@ func run(timeout time.Duration, name string, args ...string) string {
 		return ""
 	}
 	cmd := exec.Command(name, args...)
+	hideConsole(cmd) // on Windows a console program would flash a window and steal the focus
 	done := make(chan []byte, 1)
 	go func() { b, _ := cmd.Output(); done <- b }()
 	select {
@@ -416,7 +456,13 @@ func WatchContexts(stop <-chan struct{}, root, pinned, name string, every time.D
 		return ""
 	}
 	if env == nil {
-		env = CurrentNet
+		env = func() NetEnv {
+			c, err := LoadContexts(root)
+			if err != nil {
+				return currentIfaces()
+			}
+			return c.NetFor()
+		}
 	}
 	last := env().Signature()
 	t := time.NewTicker(every)

@@ -123,7 +123,7 @@ func main() {
 			pinned = os.Args[i+2]
 		}
 	}
-	cname, err := cx.Resolve(pinned, mdapp.CurrentNet())
+	cname, err := cx.Resolve(pinned, cx.NetFor())
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "crosspointer:", err)
 		os.Exit(1)

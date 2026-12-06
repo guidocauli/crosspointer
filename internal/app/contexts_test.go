@@ -217,3 +217,30 @@ func TestKeyboardSharedByDefault(t *testing.T) {
 		t.Fatal("an explicit off must stay off")
 	}
 }
+
+func TestNetworkWatchRunsNoProgramWithoutWiFiRules(t *testing.T) {
+	calls := 0
+	old := readSSID
+	readSSID = func() string { calls++; return "Lab" }
+	defer func() { readSSID = old }()
+	ssidCache.at = time.Time{}
+
+	c, _ := LoadContexts(t.TempDir())
+	_ = c.Create("Ufficio", "")
+	_ = c.SetRule("Ufficio", []string{"10.0.0.0/8"}, nil)
+	for i := 0; i < 20; i++ { // a minute of checks every 3 seconds
+		_ = c.NetFor()
+	}
+	if calls != 0 {
+		t.Fatalf("without Wi-Fi rules the Wi-Fi name was read %d times (a window flashes on Windows each time)", calls)
+	}
+	_ = c.SetRule("Ufficio", nil, []string{"Lab"})
+	for i := 0; i < 20; i++ {
+		if e := c.NetFor(); e.SSID != "Lab" {
+			t.Fatal("the Wi-Fi rule needs the name")
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("with a Wi-Fi rule the name must be read at most every 30 s, read %d times", calls)
+	}
+}
