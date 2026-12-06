@@ -4,6 +4,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -242,5 +243,30 @@ func TestNetworkWatchRunsNoProgramWithoutWiFiRules(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Fatalf("with a Wi-Fi rule the name must be read at most every 30 s, read %d times", calls)
+	}
+}
+
+func TestConcurrentSavesKeepTheConfigValid(t *testing.T) {
+	d := t.TempDir()
+	a, _ := LoadConfig(d)
+	b, _ := LoadConfig(d)
+	done := make(chan bool)
+	for _, c := range []*Config{a, b} {
+		go func(c *Config) {
+			for i := 0; i < 200; i++ {
+				c.Name = strings.Repeat("x", i%50+1)
+				_ = c.Save()
+			}
+			done <- true
+		}(c)
+	}
+	<-done
+	<-done
+	if _, err := LoadConfig(d); err != nil {
+		t.Fatalf("config.json damaged by concurrent saves: %v", err)
+	}
+	left, _ := filepath.Glob(filepath.Join(d, "*.tmp"))
+	if len(left) != 0 {
+		t.Fatalf("temporary files left: %v", left)
 	}
 }

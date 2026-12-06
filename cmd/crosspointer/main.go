@@ -382,6 +382,12 @@ func (u *ui) start() {
 		err := mdapp.Run(ctx, u.cfg, mdapp.Callbacks{
 			Logf:     u.logf,
 			OnChange: u.refresh,
+			OnSourceAddr: func(addr string) {
+				fyne.Do(func() { // keep the fields in line: the next Avvia must not restore the old address
+					u.sourceAddr.SetText(hostOf(addr))
+					u.sourcePort.SetText(mdapp.PortOf(addr, defConnPort))
+				})
+			},
 			OnState: func(connected, active bool) {
 				if was := u.conn.Swap(connected); was != connected {
 					if connected {

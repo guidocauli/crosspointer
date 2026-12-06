@@ -13,7 +13,12 @@ import (
 )
 
 // A paired client without the source address finds its source on the network.
-func TestClientFindsItsSourceOnTheNetwork(t *testing.T) {
+func TestClientFindsItsSourceOnTheNetwork(t *testing.T) { discoverCase(t, false) }
+
+// The client starts first: the source comes up a moment later.
+func TestClientFindsASourceStartedLater(t *testing.T) { discoverCase(t, true) }
+
+func discoverCase(t *testing.T, clientFirst bool) {
 	startX(t, "86", "1024x768")
 	startX(t, "85", "1024x768")
 	bin := filepath.Join(t.TempDir(), "crosspointerd")
@@ -46,9 +51,21 @@ func TestClientFindsItsSourceOnTheNetwork(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	slog, clog := &syncBuf{}, &syncBuf{}
+	startClient := func() {
+		cl := exec.CommandContext(ctx, bin, "-config", dirC, "client") // no source_addr
+		cl.Env = append(os.Environ(), "DISPLAY=:85", "WAYLAND_DISPLAY=")
+		cl.Stdout, cl.Stderr = clog, clog
+		if err := cl.Start(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if clientFirst {
+		startClient()
+		time.Sleep(3 * time.Second)
+	}
 	src := exec.CommandContext(ctx, bin, "-config", dirS, "source")
 	src.Env = append(os.Environ(), "DISPLAY=:86", "WAYLAND_DISPLAY=")
-	slog := &syncBuf{}
 	src.Stdout, src.Stderr = slog, slog
 	if err := src.Start(); err != nil {
 		t.Fatal(err)
@@ -64,12 +81,8 @@ func TestClientFindsItsSourceOnTheNetwork(t *testing.T) {
 		t.Fatalf("discover:\n%s", out)
 	}
 
-	cl := exec.CommandContext(ctx, bin, "-config", dirC, "client") // no source_addr
-	cl.Env = append(os.Environ(), "DISPLAY=:85", "WAYLAND_DISPLAY=")
-	clog := &syncBuf{}
-	cl.Stdout, cl.Stderr = clog, clog
-	if err := cl.Start(); err != nil {
-		t.Fatal(err)
+	if !clientFirst {
+		startClient()
 	}
 	defer func() {
 		if t.Failed() {

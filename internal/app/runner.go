@@ -26,6 +26,8 @@ type Callbacks struct {
 	Logf     engine.Logf
 	OnChange func()                       // peers, layout or ownership changed
 	OnState  func(connected, active bool) // client only
+	// OnSourceAddr: the client found its source at a new address (client only).
+	OnSourceAddr func(addr string)
 }
 
 // Run starts the configured role and blocks until ctx ends or a fatal error occurs.
@@ -137,6 +139,7 @@ func runClient(ctx context.Context, cfg *Config, cb Callbacks, rt *Runtime, id *
 		failures int       // dials in a row that did not reach the source
 		lastLook time.Time // last look on the network
 		told     bool
+		lookWait = 2 * time.Second
 	)
 	for ctx.Err() == nil {
 		// this computer first: without a working input backend there is no
@@ -164,6 +167,9 @@ func runClient(ctx context.Context, cfg *Config, cb Callbacks, rt *Runtime, id *
 			if a := findSource(ctx, cfg, trust, cb); a != "" && a != cfg.SourceAddr {
 				cb.Logf.F("source found on the network at %s", a)
 				cfg.SourceAddr = a
+				if cb.OnSourceAddr != nil {
+					cb.OnSourceAddr(a)
+				}
 				if cfg.SourceIDAddr != "" {
 					cfg.SourceIDAddr = a // the same source, at its new address
 				}
@@ -174,16 +180,18 @@ func runClient(ctx context.Context, cfg *Config, cb Callbacks, rt *Runtime, id *
 		if cfg.SourceAddr == "" {
 			if !told {
 				told = true
-				cb.Logf.F("no source address and no trusted source found on the network: pair with the source, or set its address (looking again every 15 s)")
+				cb.Logf.F("no source address and no trusted source found on the network yet: pair with the source, or set its address (still looking)")
 			}
 			select {
 			case <-ctx.Done():
 				return nil
-			case <-time.After(15 * time.Second):
+			case <-time.After(lookWait):
 			}
+			lookWait = min(lookWait*2, 15*time.Second) // soon at first: the source may be starting too
 			lastLook = time.Time{}
 			continue
 		}
+		lookWait = 2 * time.Second
 		d := secure.TLSDialer(5*time.Second, id.TLSConfig(trust))
 		addr, err := cfg.SourceDial()
 		if err != nil {

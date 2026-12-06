@@ -23,7 +23,7 @@ import (
 // Name and Version of the program.
 const (
 	Name    = "CrossPointer"
-	Version = "2026.12.3"
+	Version = "2026.12.4"
 	Credits = "Guido Cauli <guido.cauli@gmail.com>"
 )
 
@@ -138,6 +138,11 @@ func (c *Config) Dir() string { return c.dir }
 
 // Save writes config.json atomically.
 func (c *Config) Save() error {
+	// one save at a time (the GUI and the running client may save together),
+	// each through its own temporary file: a rename never picks up a file
+	// another save is still writing
+	saveMu.Lock()
+	defer saveMu.Unlock()
 	c.mu.Lock()
 	b, err := json.MarshalIndent(c, "", "  ")
 	c.mu.Unlock()
@@ -145,11 +150,30 @@ func (c *Config) Save() error {
 		return err
 	}
 	p := filepath.Join(c.dir, "config.json")
-	if err := os.WriteFile(p+".tmp", b, 0o600); err != nil {
+	f, err := os.CreateTemp(c.dir, "config-*.tmp")
+	if err != nil {
 		return err
 	}
-	return os.Rename(p+".tmp", p)
+	tmp := f.Name()
+	_, werr := f.Write(b)
+	if err := f.Chmod(0o600); werr == nil {
+		werr = err
+	}
+	if err := f.Close(); werr == nil {
+		werr = err
+	}
+	if werr != nil {
+		_ = os.Remove(tmp)
+		return werr
+	}
+	if err := os.Rename(tmp, p); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
 }
+
+var saveMu sync.Mutex
 
 // ScreenMonitors converts the "WxH" override into a monitor list.
 func (c *Config) ScreenMonitors() ([]geom.Monitor, error) {

@@ -6,7 +6,7 @@
 ;   set CGO_ENABLED=0 & go build -ldflags "-s -w" -o dist\crosspointerd.exe ./cmd/crosspointerd
 ; then compile this script with ISCC.exe packaging\crosspointer.iss
 #define AppName "CrossPointer"
-#define AppVersion "2026.12.3"
+#define AppVersion "2026.12.4"
 
 [Setup]
 AppName={#AppName}
