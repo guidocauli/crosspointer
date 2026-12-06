@@ -105,3 +105,20 @@ long cp_clip_offer(unsigned long gen) {
 	dispatch_release(done);
 	return r;
 }
+
+// The pasteboard asks for promised data on the main thread: a command-line
+// program serves the main run loop with cp_main_run while it works elsewhere.
+static volatile int cp_main_stopped = 0;
+
+void cp_main_run(void) {
+	CFRunLoopTimerRef keep = CFRunLoopTimerCreate(NULL, CFAbsoluteTimeGetCurrent() + 1e10, 1e10, 0, 0, cp_noop, NULL);
+	CFRunLoopAddTimer(CFRunLoopGetMain(), keep, kCFRunLoopCommonModes);
+	while (!cp_main_stopped) {
+		CFRunLoopRun();
+	}
+}
+
+void cp_main_stop(void) {
+	cp_main_stopped = 1;
+	CFRunLoopStop(CFRunLoopGetMain());
+}

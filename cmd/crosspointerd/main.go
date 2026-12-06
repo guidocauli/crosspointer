@@ -19,6 +19,7 @@ import (
 
 	"github.com/guidocauli/crosspointer/internal/app"
 	"github.com/guidocauli/crosspointer/internal/geom"
+	"github.com/guidocauli/crosspointer/internal/input"
 	"github.com/guidocauli/crosspointer/internal/secure"
 )
 
@@ -60,7 +61,10 @@ and disables automatic switching; without it the active context is used.
 such as the cursor moving between computers.
 `
 
-func main() {
+// main serves the macOS run loop (clipboard) on the main thread meanwhile.
+func main() { input.RunWithMainLoop(realMain) }
+
+func realMain() {
 	fs := flag.NewFlagSet("crosspointerd", flag.ExitOnError)
 	fs.Usage = func() { fmt.Fprint(os.Stderr, usage) }
 	dirFlag := fs.String("config", "", "configuration directory")

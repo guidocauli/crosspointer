@@ -4,12 +4,19 @@ package input
 
 import (
 	"context"
+	"os"
 	"os/exec"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 )
+
+func TestMain(m *testing.M) {
+	code := 0
+	RunWithMainLoop(func() { code = m.Run() })
+	os.Exit(code)
+}
 
 func pb(t *testing.T, name, stdin string) string {
 	t.Helper()
