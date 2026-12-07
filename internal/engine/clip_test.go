@@ -5,11 +5,13 @@ import (
 	"github.com/guidocauli/crosspointer/internal/geom"
 	"github.com/guidocauli/crosspointer/internal/secure"
 	"net"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/guidocauli/crosspointer/internal/input"
+	"github.com/guidocauli/crosspointer/internal/proto"
 )
 
 // counting counts the reads of a fake clipboard (nothing must move before a paste).
@@ -172,4 +174,68 @@ func TestClipboardBetweenTwoClients(t *testing.T) {
 	if err != nil || got != "da cli a cli2" {
 		t.Fatalf("paste on cli2: %q %v", got, err)
 	}
+}
+
+// A large text full of characters that JSON escapes still fits.
+func TestClipboardLargeText(t *testing.T) {
+	r, _, _ := clipRig(t)
+	big := strings.Repeat("<&>\"\\\x01è", (3<<20)/10)
+	r.srcB.Copy(big)
+	cross(t, r)
+	waitFor(t, "clipboard offered on the client", func() bool { return r.cliB.OfferCount() > 0 })
+	got, err := r.cliB.Paste()
+	if err != nil || got != big {
+		t.Fatalf("paste: %d bytes of %d, %v", len(got), len(big), err)
+	}
+	r.srcB.Copy(strings.Repeat("x", proto.MaxClip+1))
+	if _, err := r.cliB.Paste(); err == nil || !strings.Contains(err.Error(), "too large") {
+		t.Fatalf("an oversized text: %v", err)
+	}
+}
+
+// A copy made where the cursor is not is promised at once where it is.
+func TestClipboardNewCopyReachesTheCursorAtOnce(t *testing.T) {
+	r, _, _ := clipRig(t)
+	cross(t, r)
+	n := r.cliB.OfferCount()
+	r.srcB.Copy("copiato da un programma della sorgente")
+	waitFor(t, "a new promise on the client", func() bool { return r.cliB.OfferCount() > n })
+}
+
+// A copy made while the client was away is announced when it comes back.
+func TestClipboardCopyWhileDisconnected(t *testing.T) {
+	r := newRigEdge(t, true, false, func(s *SourceOptions, c *ClientOptions) {
+		s.ShareClipboard, c.ShareClipboard = true, true
+	})
+	dir := t.TempDir()
+	idC, _ := secure.LoadOrCreate(dir, "cli2")
+	trC, _ := secure.LoadTrust(dir)
+	_ = r.trS.Add(idC.Fingerprint, "cli2")
+	_ = trC.Add(r.idS.Fingerprint, "src")
+	b := input.NewFake(geom.Monitor{Name: "cli2", Rect: geom.Rect{W: 1280, H: 700}})
+	o := r.copts
+	o.SelfID, o.Name, o.Backend = "cli2", "cli2", b
+	c := NewClient(o)
+	dial := func() {
+		d := tls.Dialer{NetDialer: &net.Dialer{Timeout: 3 * time.Second}, Config: idC.TLSConfig(trC)}
+		conn, err := d.DialContext(r.ctx, "tcp", r.addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		go c.Run(r.ctx, conn)
+	}
+	dial()
+	waitFor(t, "cli2 connected", func() bool { return len(r.src.Peers()) == 2 })
+	r.src.Kick("cli2")
+	waitFor(t, "cli2 gone", func() bool { return len(r.src.Peers()) == 1 })
+	time.Sleep(100 * time.Millisecond)
+	b.Copy("copiato mentre era scollegato")
+	dial()
+	waitFor(t, "cli2 back", func() bool { return len(r.src.Peers()) == 2 })
+	// the source now promises the text of cli2
+	waitFor(t, "announced", func() bool {
+		r.src.mu.Lock()
+		defer r.src.mu.Unlock()
+		return r.src.clipLatest.origin == "cli2"
+	})
 }

@@ -28,6 +28,7 @@ type fakePortal struct {
 	eis  map[string]string // interface -> EIS socket path
 	log  []string
 	rel  map[string]dbus.Variant
+	clip *fakeClip
 }
 
 func (f *fakePortal) note(s string) { f.mu.Lock(); f.log = append(f.log, s); f.mu.Unlock() }
@@ -69,7 +70,16 @@ func (r fakeRemote) SelectDevices(s dbus.Sender, sess dbus.ObjectPath, o map[str
 	return r.f.respond(s, o, nil), nil
 }
 func (r fakeRemote) Start(s dbus.Sender, sess dbus.ObjectPath, parent string, o map[string]dbus.Variant) (dbus.ObjectPath, *dbus.Error) {
-	return r.f.respond(s, o, nil), nil
+	res := map[string]dbus.Variant{}
+	r.f.mu.Lock()
+	c := r.f.clip
+	r.f.mu.Unlock()
+	if c != nil {
+		c.mu.Lock()
+		res["clipboard_enabled"] = dbus.MakeVariant(c.asked[sess])
+		c.mu.Unlock()
+	}
+	return r.f.respond(s, o, res), nil
 }
 func (r fakeRemote) ConnectToEIS(sess dbus.ObjectPath, o map[string]dbus.Variant) (dbus.UnixFD, *dbus.Error) {
 	return r.f.fd(ifRemote)

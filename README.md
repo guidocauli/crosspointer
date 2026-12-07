@@ -150,8 +150,8 @@ Il testo copiato su un computer si incolla su qualunque altro: si copia dove si 
 - Solo testo, fino a 4 MiB.
 - Se il computer dove è stato copiato il testo non risponde, l'incolla attende al massimo 2 secondi e poi non incolla nulla.
 - I gestori di appunti (Klipper, CopyQ, la cronologia Win+V, cliphist...) leggono subito ogni nuova copia: con uno di loro attivo il testo viaggia già quando il cursore arriva, non all'incolla.
-- Sistemi: X11, Windows, macOS e i compositori Wayland che offrono il protocollo *data-control* (`ext-data-control-v1` o `wlr-data-control`): Core:WM/ION (non serve nessuna patch: ION lo offre già), Niri, Sway, Hyprland e gli altri basati su wlroots. Il log all'avvio dice se gli appunti sono condivisi e, se no, perché. GNOME non offre il protocollo: lì arriverà tramite il portale.
-- Prove: X11, Sway e ION con i test automatici (anche tra due computer veri, sorgente X11 e client ION); Windows e macOS a ogni push sui test di GitHub (copia, lettura e incolla differito con `pbpaste`). Niri e Windows/macOS su un desktop non sono ancora stati provati a mano.
+- Sistemi: X11, Windows, macOS e i compositori Wayland che offrono il protocollo *data-control* (`ext-data-control-v1` o `wlr-data-control`): Core:WM/ION (non serve nessuna patch: ION lo offre già), Niri, Sway, Hyprland e gli altri basati su wlroots. Il log all'avvio dice se gli appunti sono condivisi e, se no, perché. Su GNOME e KDE, quando il compositore non offre il protocollo, gli appunti passano dal portale del desktop (backend `portal`, xdg-desktop-portal 1.18 o successivo con il supporto agli appunti nel portale del desktop): sul client usano la stessa sessione di controllo remoto del mouse; sulla sorgente ne aprono una solo per gli appunti, quindi all'avvio il desktop chiede un consenso in più.
+- Prove: X11, Sway e ION con i test automatici (anche tra due computer veri, sorgente X11 e client ION); Windows e macOS a ogni push sui test di GitHub (copia, lettura e incolla differito con `pbpaste`). Il portale è provato con un portale simulato nei test. Niri, GNOME, KDE e Windows/macOS su un desktop non sono ancora stati provati a mano.
 
 ## Avvio in background all'accesso
 
@@ -215,7 +215,7 @@ I movimenti del mouse partono al massimo ogni 4 ms (sommati), mentre tasti, puls
 
 ## Limiti noti di questa versione
 
-- Niente trascinamento di file; tastiera e appunti sono opzionali (vedi sopra). Appunti: solo testo; su GNOME non ancora.
+- Niente trascinamento di file; tastiera e appunti sono opzionali (vedi sopra). Appunti: solo testo.
 - Tastiera: i tasti viaggiano come tasti fisici e ogni computer applica il proprio layout. Un tasto tenuto premuto mentre il mouse cambia schermo può restare incastrato su X11/evdev (Windows e macOS lo gestiscono). Windows non permette di catturare Ctrl+Alt+Canc e alcune combinazioni col tasto Windows. Backend portal: la tastiera è catturata insieme al puntatore per tutta la sessione. macOS e Windows reali non sono stati provati.
 - Topologia a stella con un'unica sorgente; la scoperta automatica (mDNS) e più
   mouse fisici su macchine diverse non ci sono ancora.

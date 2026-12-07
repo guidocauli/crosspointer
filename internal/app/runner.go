@@ -45,7 +45,7 @@ func Run(ctx context.Context, cfg *Config, cb Callbacks, started func(*Runtime))
 	if err != nil {
 		return err
 	}
-	be, err := input.New(input.Options{Backend: cfg.Backend, Monitors: mons, Role: cfg.Role, Keyboard: cfg.Keyboard})
+	be, err := input.New(input.Options{Backend: cfg.Backend, Monitors: mons, Role: cfg.Role, Keyboard: cfg.Keyboard, Clipboard: cfg.Clipboard})
 	if err != nil {
 		return err
 	}

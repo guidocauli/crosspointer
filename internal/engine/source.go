@@ -131,6 +131,7 @@ type Source struct {
 	clipLocal   uint64  // copies made on this computer
 	clipOffered clipRef // what the local clipboard holds (or promises)
 	clipWait    clipWaiter
+	clipOfMu    sync.Mutex  // one offer at a time, the newest
 	clipFailed  atomic.Bool // the clipboard could not be watched: not shared
 }
 
@@ -764,6 +765,7 @@ func (s *Source) handle(nc net.Conn) (herr error) {
 				s.mu.Lock()
 				s.clipLatest = clipRef{p.id, a.Seq} // a copy made on that client
 				p.clipSent = s.clipLatest
+				s.clipTellOwnerLocked()
 				s.mu.Unlock()
 			}
 		case proto.TClipRequest:
@@ -772,8 +774,7 @@ func (s *Source) handle(nc net.Conn) (herr error) {
 				go s.serveClip(p, r)
 			}
 		case proto.TClipData:
-			var d proto.ClipData
-			if json.Unmarshal(b, &d) == nil {
+			if d, err := proto.DecodeClipData(b); err == nil {
 				s.clipWait.deliver(d)
 			}
 		case proto.TPong:
@@ -930,6 +931,7 @@ func (s *Source) clipWatch() {
 		s.clipLocal++
 		s.clipLatest = clipRef{s.o.SelfID, s.clipLocal}
 		s.clipOffered = s.clipLatest // the local clipboard holds it already
+		s.clipTellOwnerLocked()
 		s.mu.Unlock()
 	})
 	if err != nil {
@@ -951,18 +953,42 @@ func (s *Source) clipAnnounceLocked(p *peer) {
 	}
 }
 
+// clipTellOwnerLocked tells the computer where the cursor is now about a new
+// copy at once: its clipboard promises the newest one.
+func (s *Source) clipTellOwnerLocked() {
+	if s.owner == "" {
+		return
+	}
+	if q := s.peers[s.owner]; q != nil {
+		s.clipAnnounceLocked(q)
+	}
+}
+
 // clipOfferSelfLocked makes the local clipboard promise the newest copy made on
 // a client, now that the cursor is back here.
 func (s *Source) clipOfferSelfLocked() {
 	l := s.clipLatest
 	cb, ok := s.clipboard()
-	if !ok || !s.o.ShareClipboard || l.origin == "" || l.origin == s.o.SelfID || s.clipOffered == l {
+	if !ok || !s.clipOn() || l.origin == "" || l.origin == s.o.SelfID || s.clipOffered == l {
 		return
 	}
 	s.clipOffered = l
 	go func() {
+		s.clipOfMu.Lock()
+		defer s.clipOfMu.Unlock()
+		s.mu.Lock()
+		newest := s.clipOffered == l
+		s.mu.Unlock()
+		if !newest {
+			return
+		}
 		err := cb.OfferClipboard(func() (string, error) { return s.clipFetch(l) })
 		if err != nil {
+			s.mu.Lock()
+			if s.clipOffered == l {
+				s.clipOffered = clipRef{} // try again at the next return
+			}
+			s.mu.Unlock()
 			s.o.Logf.F("clipboard: %v", err)
 		}
 	}()
@@ -996,5 +1022,5 @@ func (s *Source) serveClip(p *peer, r proto.ClipRequest) {
 	} else {
 		text, err = s.clipFetch(clipRef{r.Origin, r.Seq})
 	}
-	_ = p.send(proto.TClipData, mustJSON(clipAnswer(r.Req, text, err)))
+	_ = p.send(proto.TClipData, proto.EncodeClipData(clipAnswer(r.Req, text, err)))
 }

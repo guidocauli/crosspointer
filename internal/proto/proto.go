@@ -4,6 +4,7 @@ package proto
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -96,7 +97,7 @@ func NewConn(rw io.ReadWriter) *Conn {
 
 // Write sends one frame and flushes it.
 func (c *Conn) Write(t Type, payload []byte) error {
-	if len(payload) > maxFrame {
+	if len(payload) > frameLimit(t) {
 		return errors.New("proto: frame too large")
 	}
 	c.wm.Lock()
@@ -129,7 +130,7 @@ func (c *Conn) Read() (Type, []byte, error) {
 		return 0, nil, err
 	}
 	n := binary.BigEndian.Uint32(hdr[1:])
-	if n > maxFrame {
+	if int64(n) > int64(frameLimit(Type(hdr[0]))) {
 		return 0, nil, fmt.Errorf("proto: frame of %d bytes exceeds limit", n)
 	}
 	buf := make([]byte, n)
@@ -176,10 +177,42 @@ type ClipRequest struct {
 	Seq    uint64 `json:"seq"`
 }
 
-// ClipData answers a ClipRequest.
+// ClipData answers a ClipRequest. On the wire (TClipData) it is a JSON
+// header without the text, a zero byte, then the text as it is: JSON would
+// inflate it (escapes) past the frame limit.
 type ClipData struct {
 	Req  uint32 `json:"req"`
 	OK   bool   `json:"ok"`
-	Text string `json:"text,omitempty"`
+	Text string `json:"-"`
 	Err  string `json:"err,omitempty"`
+}
+
+// frameLimit is the largest payload of a frame of type t.
+func frameLimit(t Type) int {
+	if t == TClipData {
+		return MaxClip + 4096
+	}
+	return maxFrame
+}
+
+// EncodeClipData builds the payload of a TClipData frame.
+func EncodeClipData(d ClipData) []byte {
+	h, _ := json.Marshal(d)
+	b := make([]byte, 0, len(h)+1+len(d.Text))
+	b = append(append(h, 0), d.Text...)
+	return b
+}
+
+// DecodeClipData parses the payload of a TClipData frame.
+func DecodeClipData(b []byte) (ClipData, error) {
+	var d ClipData
+	i := bytes.IndexByte(b, 0)
+	if i < 0 {
+		return d, errors.New("proto: clipboard data without header")
+	}
+	if err := json.Unmarshal(b[:i], &d); err != nil {
+		return d, err
+	}
+	d.Text = string(b[i+1:])
+	return d, nil
 }

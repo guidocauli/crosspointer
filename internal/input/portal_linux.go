@@ -38,6 +38,7 @@ const (
 	ifSession  = "org.freedesktop.portal.Session"
 	ifRemote   = "org.freedesktop.portal.RemoteDesktop"
 	ifCapture  = "org.freedesktop.portal.InputCapture"
+	ifClip     = "org.freedesktop.portal.Clipboard"
 
 	devKeyboard = 1 // RemoteDesktop device type / InputCapture capability
 	devPointer  = 2
@@ -63,7 +64,8 @@ type portalResp struct {
 type Portal struct {
 	role     string
 	fallback []geom.Monitor
-	keys     bool // also ask the portal for the keyboard (consent dialog included)
+	keys     bool        // also ask the portal for the keyboard (consent dialog included)
+	clip     *portalClip // the clipboard through the portal, nil when not asked for
 
 	conn   *dbus.Conn
 	sender string
@@ -180,6 +182,7 @@ func (p *Portal) connect() error {
 		{dbus.WithMatchInterface(ifRequest), dbus.WithMatchMember("Response")},
 		{dbus.WithMatchInterface(ifCapture)},
 		{dbus.WithMatchInterface(ifSession), dbus.WithMatchMember("Closed")},
+		{dbus.WithMatchInterface(ifClip)},
 	} {
 		if err := c.AddMatchSignal(m...); err != nil {
 			return err
@@ -216,7 +219,14 @@ func (p *Portal) dispatch() {
 			p.enabled = false
 			p.mu.Unlock()
 			go p.recreate()
+		case ifClip + ".SelectionOwnerChanged", ifClip + ".SelectionTransfer":
+			if p.clip != nil {
+				p.clip.signal(s)
+			}
 		case ifSession + ".Closed":
+			if p.clip != nil && p.clip.closed(s.Path) {
+				continue
+			}
 			p.mu.Lock()
 			gone := s.Path == p.capS || s.Path == p.injS
 			p.mu.Unlock()
@@ -322,10 +332,17 @@ func (p *Portal) startInject() error {
 	}); err != nil {
 		return err
 	}
-	if _, err = p.request(ifRemote, "Start", func(o map[string]dbus.Variant) []any {
+	if p.clip != nil {
+		p.clip.request(session)
+	}
+	started, err := p.request(ifRemote, "Start", func(o map[string]dbus.Variant) []any {
 		return []any{session, "", o}
-	}); err != nil {
+	})
+	if err != nil {
 		return err
+	}
+	if p.clip != nil {
+		p.clip.started(session, started)
 	}
 	conn, err := p.eisFD(ifRemote, session)
 	if err != nil {
@@ -817,6 +834,9 @@ func (p *Portal) Close() error {
 	p.mu.Unlock()
 	p.dropCapture()
 	p.dropInject()
+	if p.clip != nil {
+		p.clip.drop()
+	}
 	if p.conn != nil {
 		_ = p.conn.Close()
 	}

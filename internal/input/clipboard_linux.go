@@ -23,8 +23,16 @@ func newSystemClipboard(be Backend) (Clipboard, func(), error) {
 		return nil, nil, fmt.Errorf("the %s input backend cannot reach it", be.Name())
 	}
 	k, err := wlclip.New()
-	if err != nil {
-		return nil, nil, fmt.Errorf("%v (GNOME has no such protocol: support through the portal will come later)", err)
+	if err == nil {
+		if p, ok := be.(*Portal); ok {
+			p.EnableClipboard(false) // the compositor's protocol needs no portal session
+		}
+		return wlClipboard{k}, k.Close, nil
 	}
-	return wlClipboard{k}, k.Close, nil
+	if p, ok := be.(*Portal); ok {
+		if pc, ok := p.PortalClipboard(); ok {
+			return pc, func() {}, nil
+		}
+	}
+	return nil, nil, fmt.Errorf("%v; on GNOME and KDE it goes through the portal backend", err)
 }

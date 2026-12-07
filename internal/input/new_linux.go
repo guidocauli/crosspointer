@@ -63,5 +63,6 @@ func portalRole(o Options) string {
 func newPortal(o Options) *Portal {
 	p := NewPortal(portalRole(o), o.Monitors)
 	p.EnableKeyboard(o.Keyboard)
+	p.EnableClipboard(o.Clipboard)
 	return p
 }

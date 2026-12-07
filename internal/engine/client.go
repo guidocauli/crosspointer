@@ -46,8 +46,11 @@ type ClientOptions struct {
 type Client struct {
 	o ClientOptions
 
-	clipSrc    bool   // the connected source shares the clipboard (under mu)
-	clipLocal  uint64 // copies made on this computer (under mu)
+	clipSrc    bool       // the connected source shares the clipboard (under mu)
+	clipLocal  uint64     // copies made on this computer (under mu)
+	clipUnsent bool       // a local copy the source was not told about (under mu)
+	clipWant   clipRef    // the newest copy announced by the source (under mu)
+	clipOfMu   sync.Mutex // one offer at a time, the newest
 	clipWait   clipWaiter
 	clipFailed atomic.Bool // the clipboard could not be watched: not shared
 
@@ -154,7 +157,14 @@ func (c *Client) Run(ctx context.Context, nc net.Conn) error {
 	go func() { <-ctx.Done(); nc.Close() }()
 	c.mu.Lock()
 	c.nc, c.pc = nc, pc
+	unsent, seq := c.clipUnsent && c.clipSrc, c.clipLocal
+	if unsent {
+		c.clipUnsent = false
+	}
 	c.mu.Unlock()
+	if unsent { // copied here while not connected
+		_ = c.write(pc, proto.TClipAnnounce, mustJSON(proto.ClipAnnounce{Origin: c.o.SelfID, Seq: seq}))
+	}
 	go c.watch(ctx, pc)
 	go c.keepalive(ctx, pc)
 
@@ -249,8 +259,7 @@ func (c *Client) handle(t proto.Type, b []byte) error {
 		}
 		return nil
 	case proto.TClipData:
-		var d proto.ClipData
-		if json.Unmarshal(b, &d) == nil {
+		if d, err := proto.DecodeClipData(b); err == nil {
 			c.clipWait.deliver(d)
 		}
 		return nil
@@ -582,9 +591,12 @@ func (c *Client) clipWatch() {
 		c.mu.Lock()
 		c.clipLocal++
 		seq, on, pc := c.clipLocal, c.clipSrc, c.pc
+		c.clipWant = clipRef{}
 		c.mu.Unlock()
-		if on && pc != nil {
-			_ = c.write(pc, proto.TClipAnnounce, mustJSON(proto.ClipAnnounce{Origin: c.o.SelfID, Seq: seq}))
+		if !on || pc == nil || c.write(pc, proto.TClipAnnounce, mustJSON(proto.ClipAnnounce{Origin: c.o.SelfID, Seq: seq})) != nil {
+			c.mu.Lock()
+			c.clipUnsent = true // told at the next connection
+			c.mu.Unlock()
 		}
 	})
 	if err != nil {
@@ -598,10 +610,21 @@ func (c *Client) clipWatch() {
 // clipOffer makes the local clipboard promise the copy l, fetched at the paste.
 func (c *Client) clipOffer(l clipRef) {
 	cb, ok := c.clipboard()
-	if !ok || !c.o.ShareClipboard {
+	if !ok || !c.clipOn() {
 		return
 	}
+	c.mu.Lock()
+	c.clipWant = l
+	c.mu.Unlock()
 	go func() {
+		c.clipOfMu.Lock()
+		defer c.clipOfMu.Unlock()
+		c.mu.Lock()
+		newest := c.clipWant == l
+		c.mu.Unlock()
+		if !newest {
+			return // a newer copy was announced, or one was made here
+		}
 		err := cb.OfferClipboard(func() (string, error) {
 			c.mu.Lock()
 			on, pc := c.clipSrc, c.pc
@@ -630,6 +653,6 @@ func (c *Client) serveClip(r proto.ClipRequest) {
 	pc := c.pc
 	c.mu.Unlock()
 	if pc != nil {
-		_ = c.write(pc, proto.TClipData, mustJSON(clipAnswer(r.Req, text, err)))
+		_ = c.write(pc, proto.TClipData, proto.EncodeClipData(clipAnswer(r.Req, text, err)))
 	}
 }
